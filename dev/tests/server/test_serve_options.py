@@ -151,6 +151,7 @@ OPTIONS = {
     "--cached-states": values(
         "--cached-states", {"int8": "int8", "exact": "exact"}, ("", "fp32", "Exact")
     ),
+    "--moe-ane-experts": values("--moe-ane-experts", {"trace": "trace", "0:9:64": "0:9:64"}, ()),
     "--disable-ane": ([(["--disable-ane"], True)], []),
     "--ane-ffn-share": (
         values("--ane-ffn-share", {"0": 0.0, "0.35": 0.35, "0.999": 0.999}, ())[0],

@@ -235,6 +235,7 @@ paths for `--model-dir`, `--draft-model` and `--mmproj`.
 | `--max-concurrent-requests` | `4` | Requests the engine runs at once, 1 to 8: its lanes, each holding a request from its start to its end, and a decode step holds a verify block of each (64 rows at four, 128 at eight). More let more clients be answered together, each a little slower, and take memory for their states and arenas. Where that streams more of the weights than four lanes would, the start logs both stores; else where it leaves less context than four would serve, with the same SSD cache staging and Neural Engine split and no more than `--max-context`, the start logs both contexts and `/status` reports four's as `memory_plan.budget.default_lanes_context_tokens` (0 otherwise). Where the planned memory holds fewer lanes' states beside one request of the context served, as at a tight `--max-memory` on a model whose lane state is large (181 MiB on Qwen3.6-35B-A3B), requests beyond those wait for a lane's memory although lanes are free: the start says how many run at once and what would hold one more (a larger `--max-memory`, a smaller `--expert-memory` where the routed experts stream, or a smaller `--max-context`), and `/status` reports it as `memory_plan.budget.concurrent_requests`. A step of more than 64 rows runs its projections on two row groups of the decode tiles: a decode step rounds no activations because other requests share it (`--activations`, below). |
 | `--decode-share` | `0.5` | Decode time owed per unit of prefill time while other requests generate. A request waiting for memory on its way back is owed it too, and the prompt's next unit waits for that memory until its last unit has ended for as long as it took, at most 500 ms. Higher keeps their output faster during a long prompt and slows that prompt; `0` alternates one command each. |
 | `--contended-prefill-rows` | `256` on Apple GPU family 7/8 (M1/M2), `512` otherwise | Smallest prefill command, in rows, while other requests are decoding: a power of two from `64` to `2048`. A larger floor finishes a long prompt sooner but stalls their tokens longer per command (about 0.85 s at 64 rows and 3.3 s at 256 on an M2 Pro). |
+| `--moe-ane-experts` | Off | Trace Qwen4 routed expert counts, or assign fixed-capacity experts to the ANE during prefill. See [experimental MoE prefill](#experimental-moe-prefill). |
 | `--disable-ane` | Off | Prefill on the GPU alone. By default a dense model's long prompts also use the Neural Engine when that is faster. See [Neural Engine prefill](internals.md#neural-engine-prefill). |
 | `--ane-ffn-share` | Calibrated | Fix the Neural Engine's share of the prefill FFN. A share of `0` keeps the FFN on the GPU. |
 | `--ane-ffn-minimum-rows` | `256` on M1/M2, `512` otherwise | Least rows a command must hold to use the given share. Requires `--ane-ffn-share`. |
@@ -1317,6 +1318,35 @@ under `memory_plan.budget.kv_spill` and what spilling does under `kv_spill`
 and what bounds it, the KV a request may keep in memory, the hot cache and
 its floor, the staging buffers and the room the SSD cache has for active KV;
 or why long requests keep their KV in memory.
+
+### Experimental MoE prefill
+
+For Qwen4 with resident affine Q4 group-64 expert weights, collect route counts
+on representative prompts, then restart with a fixed profile. Use the same
+prefill settings for calibration and serving. Replace OWNER/MODEL with the
+installed model ID.
+
+```sh
+splash serve --model OWNER/MODEL --expert-memory off --activations bf16 --moe-ane-experts trace 2>routes.log
+python3 dev/tools/moe_hot_profile.py routes.log --budget 4
+splash serve --model OWNER/MODEL --expert-memory off --activations bf16 --moe-ane-experts '0:9:128,0:18:128,0:22:128,0:34:128'
+```
+
+Substitute the profile printed by the tool for the example. Each entry gives a
+zero-based layer, a routed expert ID and a static capacity of 32, 64 or 128
+token rows. The budget is a model-wide count of resident programs. The planner
+scores useful expert rows against padding. The server runs at most one
+batch per selected expert per prefill chunk, starting at half capacity.
+Metal processes all other routes, including overflow, and merges the results
+with the original routing weights. A failed evaluation retires that program
+and its pending rows replay on Metal. The server logs the layer, expert,
+row count and device for each attempted batch.
+
+This experiment adapts the static capacity and offline profiling ideas from
+[NpuMoE](https://arxiv.org/abs/2604.18788). Each expert has its own FP16 ANE
+program. Experts on the ANE run sequentially while Metal computes the
+remaining experts. Decode uses the existing engine path. Measure uncached
+prefill throughput against the same command with the option omitted.
 
 ## Model storage
 

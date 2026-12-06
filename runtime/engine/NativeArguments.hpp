@@ -69,6 +69,7 @@ struct NativeArguments final {
   // Neural Engine when that is faster (splash serve --disable-ane turns it
   // off).
   bool neuralEngine = true;
+  std::string moeAneExperts;
   // --ane-ffn-share SHARE and --ane-ffn-minimum-rows ROWS: the split's share
   // and least chunk rows as given, none to calibrate them
   // (AneFfnSetting::fromGiven); neither with --ane off.

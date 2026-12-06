@@ -201,6 +201,9 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
       if (value != "on" && value != "off")
         throw UsageError("--ane requires on or off");
       result.neuralEngine = value == "on";
+    } else if (option == "--moe-ane-experts") {
+      if (value.empty()) throw UsageError("--moe-ane-experts requires trace or a profile");
+      result.moeAneExperts = value;
     } else if (option == "--ane-ffn-share") {
       result.aneFfnShare = parseAneFfnShare(value);
     } else if (option == "--ane-ffn-minimum-rows") {

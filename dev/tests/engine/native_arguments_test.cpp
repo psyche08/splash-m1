@@ -154,6 +154,7 @@ void testServerCommandLines(const char *path) {
        [](NativeArguments &read) { read.maxImagePatches = 16384; }},
       {"idle_sleep", [](NativeArguments &read) { read.preventIdleSleep = false; }},
       {"disable_ane", [](NativeArguments &read) { read.neuralEngine = false; }},
+      {"moe_ane_experts", [](NativeArguments &read) { read.moeAneExperts = "0:9:64,1:2:32"; }},
       {"ane_ffn_share", [](NativeArguments &read) { read.aneFfnShare = 0.35; }},
       {"ane_ffn_rows",
        [](NativeArguments &read) {
@@ -235,6 +236,7 @@ void testServerCommandLines(const char *path) {
            read.maxImagePatches == meant.maxImagePatches &&
            read.idleReleaseSeconds == meant.idleReleaseSeconds &&
            read.preventIdleSleep == meant.preventIdleSleep &&
+           read.moeAneExperts == meant.moeAneExperts &&
            read.neuralEngine == meant.neuralEngine && read.aneFfnShare == meant.aneFfnShare &&
            read.aneFfnMinimumRows == meant.aneFfnMinimumRows &&
            read.prefillCommandMilliseconds == meant.prefillCommandMilliseconds &&

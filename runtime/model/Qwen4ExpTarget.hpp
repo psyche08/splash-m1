@@ -9,6 +9,7 @@
 // and the inputs it makes of a step's tokens are Qwen4Steps'.
 
 #include "model/Qwen4Steps.hpp"
+#include "ops/HotExperts.hpp"
 #include "model/QwenTarget.hpp"
 
 #include <cstdint>
@@ -143,6 +144,7 @@ private:
   std::vector<const Qwen4ExpLayerWeights *> applications_;
   // The step scratch and the inputs the target makes of a step's tokens.
   Qwen4Steps steps_;
+  std::unique_ptr<ops::HotExperts> hotExperts_;
 };
 
 } // namespace splash::model

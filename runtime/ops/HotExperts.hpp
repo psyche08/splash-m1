@@ -1,0 +1,29 @@
+#pragma once
+
+#include "ops/MoE.hpp"
+
+#include <string>
+
+namespace splash::ops {
+
+// The serving process selects its profile once, before creating a target.
+// "trace" observes route counts only. Otherwise entries are layer:expert:rows.
+class HotExperts final {
+public:
+  static void configure(std::string profile);
+  static const std::string &profile();
+  static std::unique_ptr<HotExperts> create(metal::MetalBackend &backend, uint32_t layers, uint32_t experts);
+  ~HotExperts();
+  uint64_t completedRows() const;
+  bool takes(uint32_t layer) const;
+  // Immediately after the gather: partition whole tiles, preserving first_row,
+  // run the cold passes beside the ANE, and replay failed hot tiles on Metal.
+  void add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffers &buffers, const BlockMoeWeights &weights,
+           const MoePlan &plan, const std::function<void(uint32_t)> &passes);
+
+private:
+  struct Impl;
+  explicit HotExperts(std::unique_ptr<Impl> impl);
+  std::unique_ptr<Impl> impl_;
+};
+} // namespace splash::ops

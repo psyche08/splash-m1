@@ -6,6 +6,7 @@
 #include "engine/Bootstrap.hpp"
 #include "engine/Json.hpp"
 #include "engine/NativeArguments.hpp"
+#include "ops/HotExperts.hpp"
 #include "model/ModelDescriptor.hpp"
 
 #include <IOKit/pwr_mgt/IOPMLib.h>
@@ -329,6 +330,7 @@ int serveNative(int argc, char **argv) {
   std::unique_ptr<engine::ServingRuntime> runtime;
   try {
     const engine::NativeArguments arguments = engine::parseNativeArguments(argc, argv);
+    ops::HotExperts::configure(arguments.neuralEngine ? arguments.moeAneExperts : "");
     pressureMonitor.emplace(transport.controlNotifier());
     engine::StartupRetryWindow recovery(supervision::kStartRetryWindow);
     bool reportedRecoveryWait = false;

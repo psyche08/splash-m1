@@ -1,4 +1,5 @@
 #include "engine/RuntimeResources.hpp"
+#include "ops/HotExperts.hpp"
 #include "engine/StreamedMemoryPlan.hpp"
 #include "AwakeClock.hpp"
 #include "Checked.hpp"
@@ -629,6 +630,7 @@ std::string persistentCacheNamespace(const RuntimeCacheIdentity &identity,
               << ' ' << rope.originalContextTokens << '\n';
   // So is auto's activations line: bf16 activations, asked for or a model's default, compute other pages and states.
   if (identity.activations == ops::Int8Activations::Off) canonical << "activations bf16\n";
+  if (!identity.moeAneExperts.empty()) canonical << "moe-ane-v1 " << identity.moeAneExperts << '\n';
   // 128 bits name it.
   return model::weightDigest(canonical.str()).substr(0, CacheDirectory::kNamespaceDigits);
 }
@@ -1203,6 +1205,7 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
                                              loaded.descriptor.ropeScaling);
     cacheIdentity.cachedStates = !states.target.layers ? "none" : states.target.cachedCodes ? "int8" : "exact";
     cacheIdentity.activations = operators.linear().int8Activations();
+    if (ops::HotExperts::profile() != "trace") cacheIdentity.moeAneExperts = ops::HotExperts::profile();
   } catch (const std::exception &error) {
     throw RuntimeResourcesError(RuntimeResourceStage::ModelLoading, error.what(), memoryPlan.breakdown().describe());
   }

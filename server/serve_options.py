@@ -1116,6 +1116,13 @@ SERVE_OPTIONS = (
         environment="SPLASH_PREFILL_BOUND_SCOPE",
     ),
     ServeOption(
+        "--moe-ane-experts",
+        "requests",
+        dict(default=None, metavar="trace|L:E:C,...",
+             help="experimental resident Qwen4 MoE prefill: trace route counts or set layer:expert:capacity triples"),
+        engine=EngineArgument("--moe-ane-experts"),
+    ),
+    ServeOption(
         "--disable-ane",
         "requests",
         dict(

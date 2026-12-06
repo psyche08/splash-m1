@@ -1,4 +1,5 @@
 #include "ops/MoE.hpp"
+#include "ops/HotExperts.hpp"
 
 #include "metal/GgufRepackPipelines.hpp"
 #include "metal/abi/ExecutionGeometry.h"
@@ -380,7 +381,7 @@ void MoE::addResident(metal::CommandGraph &graph, const MoeBuffers &buffers,
 // and passes over every expert. Then the combine.
 void MoE::addRouted(metal::CommandGraph &graph, const MoeBuffers &buffers,
                     const BlockMoeWeights &weights, const MoePlan &plan,
-                    const MoeCombineConvolution *convolution) {
+                    const MoeCombineConvolution *convolution, HotExperts *hot, uint32_t layer) {
   const MoeGroupParams group = groupParams(plan, weights);
   if (weights.stream) {
     addExperts(graph, buffers, weights, weights.loadSlotTable, plan, group, MOE_TILES_LOADED);
@@ -392,7 +393,13 @@ void MoE::addRouted(metal::CommandGraph &graph, const MoeBuffers &buffers,
                         shape.gateSoftcap && !shape.sharedSlices && shape.routesPerToken() == 8 &&
                         weights.gate.routed.formatId == GGUF_FMT_NVFP4 && weights.up.routed.formatId == GGUF_FMT_NVFP4;
     if (!direct) addGather(graph, buffers, plan);
-    addExperts(graph, buffers, weights, weights.slotTable, plan, group, MOE_TILES_ALL, direct);
+    const auto passes = [&](uint32_t range) {
+      addExperts(graph, buffers, weights, weights.slotTable, plan, group, range, direct);
+    };
+    if (hot && !direct && !plan.narrow() && hot->takes(layer))
+      hot->add(graph, layer, buffers, weights, plan, passes);
+    else
+      passes(MOE_TILES_ALL);
   }
   addCombine(graph, buffers, plan, convolution);
 }
