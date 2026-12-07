@@ -3506,7 +3506,12 @@ double threadCpuSeconds() {
 // once. The step after one that threw does not run, and gets no spin of its
 // own. Submission refuses a spin on a step that is no host step, one below
 // zero and one longer than kMaximumPickupSpin, and CommandGraph::host hands a
-// step's spin on.
+// step's spin on. The lower bounds on the runner's CPU time, 36 ms of a hold
+// before the longer spin and 12 ms of the spin of 20 ms, need a core free for
+// the runner: where every core is taken, as beside a benchmark or a parallel
+// build, a runner that lost its core falls short of them with no defect
+// present. A measurement that falls short is therefore taken once more before
+// the case fails.
 void hostStepPickupSpin(const std::string &metallibPath) {
     using namespace std::chrono_literals;
     constexpr uint32_t kSteps = 4;
@@ -3514,7 +3519,11 @@ void hostStepPickupSpin(const std::string &metallibPath) {
     // The spin each step asks for.
     constexpr std::array<std::chrono::nanoseconds, kSteps> kSpins{0ms, kMaximumPickupSpin, kShortSpin, 0ms};
     const uint32_t count = 1, one = 1;
-    {
+    const double held = std::chrono::duration<double>(kHold).count();
+    const double shortSpin = std::chrono::duration<double>(kShortSpin).count();
+    // The runner's CPU time through its wait for each step of one such
+    // command, on a backend of its own.
+    const auto measure = [&] {
         MetalBackend backend(metallibPath);
         MetalBuffer buffer = sharedBuffer(backend, sizeof(uint32_t));
         auto *value = static_cast<volatile uint32_t *>(buffer.contents());
@@ -3555,16 +3564,24 @@ void hostStepPickupSpin(const std::string &metallibPath) {
         std::cout << "  the runner's CPU time through a hold of 60 ms: " << spun[0] * 1e3 << " ms plain, "
                   << spun[1] * 1e3 << " ms with a longer spin, " << spun[2] * 1e3 << " ms with a spin of 20 ms, "
                   << spun[3] * 1e3 << " ms plain after them\n";
-        const double held = std::chrono::duration<double>(kHold).count();
-        const double shortSpin = std::chrono::duration<double>(kShortSpin).count();
+        // The upper bounds hold of every measurement: a runner that lost its
+        // core uses less CPU time, never more.
         require(spun[0] < 0.6 * shortSpin && spun[3] < 0.6 * shortSpin,
                 "the runner spun for a step that asked for no spin: " + std::to_string(spun[0]) + " s, and after a "
                 "step that asked for one " + std::to_string(spun[3]) + " s");
-        require(spun[1] >= 0.6 * held, "the runner did not spin through the wait for a step that asked for it: " +
-                                           std::to_string(spun[1]) + " s");
-        require(spun[2] >= 0.6 * shortSpin && spun[2] < 0.6 * held,
-                "the runner did not spin for a step for as long as the step asked: " + std::to_string(spun[2]) + " s");
+        require(spun[2] < 0.6 * held,
+                "the runner spun for a step for longer than the step asked: " + std::to_string(spun[2]) + " s");
+        return spun;
+    };
+    std::array<double, kSteps> spun = measure();
+    if (spun[1] < 0.6 * held || spun[2] < 0.6 * shortSpin) {
+        std::cout << "  the runner fell short of a spin, as one that lost its core does: measuring once more\n";
+        spun = measure();
     }
+    require(spun[1] >= 0.6 * held, "the runner did not spin through the wait for a step that asked for it: " +
+                                       std::to_string(spun[1]) + " s");
+    require(spun[2] >= 0.6 * shortSpin,
+            "the runner did not spin for a step for as long as the step asked: " + std::to_string(spun[2]) + " s");
     // The runner spins for the step as the backend is destroyed, or as the
     // buffer before the step fails without its signal.
     for (const bool fault : {false, true}) {
