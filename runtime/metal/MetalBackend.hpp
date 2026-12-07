@@ -261,7 +261,13 @@ enum class HostStepGpu : uint8_t {
 // Metal's tracking of the buffers they use orders the work after the step,
 // the command's completion and its failure report after them: the work after
 // the step uses what they write (a MoE step's combine reads the outputs of its
-// passes beside the load). A step after a buffer of them that failed by its
+// passes beside the load). A host step after them runs only once their buffer
+// has ended, however early the step they ran beside returned, so its work may
+// read on the CPU what they wrote (a MoE hot layer's evaluate step reads the
+// rows of the gather beside its classify step): the buffer that signals it,
+// which may hold nothing else and use no buffer of theirs, is committed behind
+// theirs, and a queue runs its buffers in the order they were committed, which
+// alone orders the two. A step after a buffer of them that failed by its
 // turn is skipped too. No other event step comes among them.
 // The GPU work after a skipped step still runs, on what its buffers held, as
 // all work after a failed buffer runs on what it left, and the command fails

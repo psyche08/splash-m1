@@ -71,8 +71,10 @@ std::vector<HotExpertSpec> parse(std::string_view text) {
 // A hot layer runs GPU buffer A (routing), buffer G (the gather) beside the
 // classify step, buffer C (the cold passes) beside the evaluate step, the
 // merge step, and buffer E (the replay pass, the combine and the layers' work
-// up to the next hot layer's classify step). Both steps beside C end at the
-// later of the two, the join.
+// up to the next hot layer's classify step). The classify step and G end at
+// the later of the step's return and G's GPU end, from which the parts after
+// the two count (classify_resume, evaluate_signal, evaluate_pickup). Both
+// steps beside C end at the later of the two, the join.
 enum Part : size_t {
   // G's GPU start less A's GPU end, and G from its GPU start to its end.
   GatherStart,
@@ -88,16 +90,19 @@ enum Part : size_t {
   ClassifyMargin,
   ClassifyLate,
   GatherLate,
-  // From the later of the two to C's GPU start; and the time the GPU idles
-  // around the step: ahead of G, a late step's wait and that restart.
+  // From the later of the classify step's return and G's GPU end, not from
+  // the return alone, to C's GPU start; and the time the GPU idles around the
+  // step: ahead of G, a late step's wait and that restart.
   ClassifyResume,
   ClassifyGap,
-  // From the later of the classify step's return and G's GPU end: the GPU
-  // end of the buffer that signals the evaluate step, which holds nothing
-  // else and is committed ahead of C (never negative: the step, which reads
-  // the gathered rows, is signaled after G), and the runner taking the
-  // evaluate step up. Then the step's work: the evaluations of the layer's
-  // groups.
+  // Both from the later of the classify step's return and G's GPU end: the
+  // GPU end of the buffer that signals the evaluate step, which holds nothing
+  // else and is committed ahead of C, and the runner taking the evaluate step
+  // up. Neither is negative: the step reads the gathered rows on the CPU, and
+  // a step after beside dispatches runs only once their buffer has ended
+  // (metal::EventStep); the prefill benchmark fails a timed row whose least
+  // pickup is (dev/benchmarks/moe_ane_prefill.py). Then the step's work: the
+  // evaluations of the layer's groups.
   EvaluateSignal,
   EvaluatePickup,
   EvaluateWork,
@@ -549,13 +554,16 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
     merged = [trips](const metal::HostStepTiming &trip) { probe.step((*trips)[0], (*trips)[1], trip); };
   }
   // Phase 1: classify after routing, beside the gather, so that the GPU works
-  // through the step and the buffers after it mostly queue behind that work:
-  // the GPU idled 0.95 ms around a step it waited for and idles 0.52 ms around
-  // this one (M1 Max, a 3763-token prompt's two chunks, whose gather takes
-  // 0.19 ms). The step reorders the tiles and writes their count's grids,
-  // none of which the gather by the grouped routes uses. The GPU row map
-  // remains exactly as the router wrote it. Capacity overflow stays in the
-  // cold pass.
+  // through the step and the buffers after it mostly queue behind that work.
+  // Pooled over 11 timed sessions on an M1 Max (a 3763-token prompt's two
+  // chunks, whose gather takes 0.19 ms), the GPU's idle around the step fell
+  // from about 0.94 ms a layer-step, where the GPU waited for the step, to
+  // about 0.57 ms: a third to a half of the fall is steady, by where a stall
+  // is taken to begin (0.8 to 3.2 ms), and the rest is fewer such stalls,
+  // whose share differs widely from one session to the next. The step
+  // reorders the tiles and writes their count's grids, none of which the
+  // gather by the grouped routes uses. The GPU row map remains exactly as the
+  // router wrote it. Capacity overflow stays in the cold pass.
   graph.host([batch, scratch, maxTiles] {
     auto tiles = static_cast<MoeTileDescriptor *>(scratch.tileDescriptors.contents());
     auto count = static_cast<MoeTileCount *>(scratch.tileCount.contents());

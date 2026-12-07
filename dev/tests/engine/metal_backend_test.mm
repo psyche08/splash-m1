@@ -3189,6 +3189,57 @@ void failedBesideBufferSkipsLaterSteps(const std::string &metallibPath) {
     std::cout << "PASS a failed buffer of beside dispatches skips the later host steps\n";
 }
 
+// A host step after another's beside dispatches runs only once their buffer
+// has ended, however early the step they ran beside returned (EventStep): the
+// buffer that signals it holds nothing else, so the queue's order alone holds
+// it behind theirs. Each command's first step, plain or awake, returns at
+// once beside kPasses dispatches that each raise kWords words, a millisecond
+// of GPU work on an M1 Max, and its second step finds every word raised by
+// them all on the CPU, as a MoE hot layer's evaluate step reads the rows of
+// the gather beside its classify step. The dispatches outlast their step, or
+// the commands show nothing.
+void hostStepAfterBesideDispatchesSeesThemEnded(const std::string &metallibPath) {
+    constexpr uint32_t kCommands = 8, kPasses = 8, kWords = 4u << 20;
+    MetalBackend backend(metallibPath);
+    MetalBuffer buffer = sharedBuffer(backend, sizeof(uint32_t));
+    MetalBuffer words = sharedBuffer(backend, kWords * sizeof(uint32_t));
+    std::fill_n(static_cast<uint32_t *>(words.contents()), kWords, 0u);
+    const std::span<const uint32_t> raised(static_cast<const uint32_t *>(words.contents()), kWords);
+    const uint32_t count = 1, one = 1, all = kWords;
+    std::vector<ComputeDispatch> dispatches{addition(buffer, count, one)};
+    dispatches.insert(dispatches.end(), kPasses,
+                      {"test_add_u32", {{0, words}}, {{1, &all, sizeof(all)}, {2, &one, sizeof(one)}},
+                       {kWords / 256, 1, 1}, {256, 1, 1}});
+    dispatches.push_back(addition(buffer, count, one));
+    uint32_t expected = 0, outlasted = 0;
+    double besideSeconds = 0.0;
+    for (const bool awake : {false, true}) {
+        for (uint32_t command = 0; command < kCommands; ++command) {
+            expected += kPasses;
+            size_t behind = 0;
+            HostStepTiming trip;
+            EventStep first{1, {}, 0, EventStep::Kind::Host, [] {},
+                            [&](const HostStepTiming &timing) { trip = timing; },
+                            awake ? HostStepGpu::Awake : HostStepGpu::Idle};
+            first.beside = kPasses;
+            const std::vector<EventStep> steps{
+                first,
+                {1 + kPasses, {}, 0, EventStep::Kind::Host,
+                 [&] { behind = std::ranges::count_if(raised, [&](uint32_t word) { return word != expected; }); }}};
+            (void)backend.submitCommandAsync(Command{dispatches, steps}).wait();
+            require(behind == 0, std::string("a host step after ") + (awake ? "an awake" : "a plain") +
+                                     " step's beside dispatches ran before they ended: " + std::to_string(behind) +
+                                     " of " + std::to_string(kWords) + " words were not yet written");
+            outlasted += trip.done < trip.besideEnd;
+            besideSeconds += trip.besideEnd - trip.besideStart;
+        }
+    }
+    require(outlasted > 0, "no beside dispatches outlasted the host step they ran beside");
+    require(backend.healthy(), "a host step after beside dispatches marked the backend unhealthy");
+    std::cout << "PASS a host step after beside dispatches runs once they ended outlasted=" << outlasted << " of "
+              << 2 * kCommands << " beside_ms=" << besideSeconds * 1e3 / (2 * kCommands) << '\n';
+}
+
 // A host step's `then` runs after its work, once the work after the step
 // may go: it sees that work's result; it does not run after work that threw,
 // and one that throws marks the backend unhealthy (the command may have
@@ -3796,6 +3847,7 @@ std::span<const splash::test::TestCase> behaviourTests() {
         {"hostStepBesideDispatches", [] { hostStepBesideDispatches(metallib); }},
         {"besideDispatchesUseNoLineTheStepWrites", [] { besideDispatchesUseNoLineTheStepWrites(metallib); }},
         {"failedBesideBufferSkipsLaterSteps", [] { failedBesideBufferSkipsLaterSteps(metallib); }},
+        {"hostStepAfterBesideDispatchesSeesThemEnded", [] { hostStepAfterBesideDispatchesSeesThemEnded(metallib); }},
         {"hostStepAfterALongWait", [] { (void)hostStepAfterALongWait(metallib); }},
         {"watchdogFollowsHostSteps", [] { watchdogFollowsHostSteps(metallib); }},
         {"hostStepOutlastsTheGpuWaitLimit", [] { hostStepOutlastsTheGpuWaitLimit(metallib); }},

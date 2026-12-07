@@ -268,8 +268,10 @@ void addGather(metal::CommandGraph &graph, const MoeBuffers &buffers, const MoeP
 // The same rows of a step whose every route has its grouped row (a prompt
 // chunk's), by the grouped routes alone (moe_gather_routes): the gather beside
 // the host step that reorders the tiles (HotExperts::add), in blocks of a
-// tile's rows.
+// tile's rows. It refuses a step with lanes, which leaves routes without a
+// grouped row (MoeBuffers): it would copy rows by whatever those routes held.
 void addRouteGather(metal::CommandGraph &graph, const MoeBuffers &buffers, const MoePlan &plan) {
+  if (buffers.lanes) throw std::invalid_argument("a MoE step with lanes has no gather by its grouped routes");
   const MoeShape shape = plan.shape();
   const MoeScratch &scratch = buffers.scratch;
   const uint32_t rows = plan.rows() * shape.routesPerToken(), block = plan.tileRows();
