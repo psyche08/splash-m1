@@ -407,8 +407,10 @@ void MoE::addRouted(metal::CommandGraph &graph, const MoeBuffers &buffers,
     const bool direct = plan.configuration().ggufTile == MoeGgufTile::Mma && plan.tileRows() == 8 &&
                         shape.gateSoftcap && !shape.sharedSlices && shape.routesPerToken() == 8 &&
                         weights.gate.routed.formatId == GGUF_FMT_NVFP4 && weights.up.routed.formatId == GGUF_FMT_NVFP4;
-    const auto passes = [&](uint32_t range) {
-      addExperts(graph, buffers, weights, weights.slotTable, plan, group, range, direct);
+    // The passes over the tiles and the count of `over`'s scratch: the step's,
+    // or a hot layer's replay list and its count (HotExperts::add).
+    const auto passes = [&](uint32_t range, const MoeBuffers &over) {
+      addExperts(graph, over, weights, weights.slotTable, plan, group, range, direct);
     };
     // A step with lanes leaves routes without a grouped row (MoeBuffers).
     if (hot && !direct && !plan.narrow() && !buffers.lanes && hot->takes(layer)) {
@@ -417,7 +419,7 @@ void MoE::addRouted(metal::CommandGraph &graph, const MoeBuffers &buffers,
                passes);
     } else {
       if (!direct) addGather(graph, buffers, plan);
-      passes(MOE_TILES_ALL);
+      passes(MOE_TILES_ALL, buffers);
     }
   }
   addCombine(graph, buffers, plan, convolution);

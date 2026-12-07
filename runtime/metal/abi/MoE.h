@@ -224,6 +224,31 @@ struct MoeGatherRoutesParams {
 static_assert(sizeof(MoeGatherRoutesParams) == 16,
               "MoE route gather parameters are 16 bytes on both sides");
 
+// What a hot layer's host steps (ops::HotExperts) leave the buffer after its
+// cold passes, in memory no pass beside a step binds: the count and the grids
+// of the replay passes, MOE_TILES_ALL over a list of the hot tiles to replay,
+// and the grid of moe_merge_rows, x 0 while no staged row is published. The
+// classify step leaves every hot tile to replay and none published; the
+// evaluate step alone takes tiles from the replay and publishes their rows.
+struct MoeHotControl {
+  struct MoeTileCount replay;
+  uint32_t merge_grid[3];
+};
+
+static_assert(sizeof(MoeHotControl) == 92,
+              "the MoE hot control is 92 bytes on both sides");
+
+// moe_merge_rows: the expert outputs a hot layer's evaluate step staged, its
+// `rows` staged rows in blocks of block_rows, a multiple of 8.
+struct MoeMergeRowsParams {
+  uint32_t hidden_size;
+  uint32_t rows;
+  uint32_t block_rows;
+};
+
+static_assert(sizeof(MoeMergeRowsParams) == 12,
+              "MoE row merge parameters are 12 bytes on both sides");
+
 // The routed experts of a MoE block sit in slots, which chunks hold: the
 // floor chunk, chunk 0, holds the first floor_slots slots, a store size's
 // floor, and each elastic chunk after it chunk_slots slots (the last may hold

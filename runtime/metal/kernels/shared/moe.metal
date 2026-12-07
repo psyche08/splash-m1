@@ -455,6 +455,30 @@ kernel void moe_gather_routes(device const bfloat *input [[buffer(0)]],
   }
 }
 
+// The expert outputs a hot layer's evaluate step staged (ops::HotExperts):
+// staged row s into the grouped row grouped_rows[s] names, none where that is
+// ~0u, on the grid the step wrote as it published them (MoeHotControl), ahead
+// of the replay passes, which write no row it does. Threadgroup (block, part)
+// copies the part's 256 columns of the block's rows as moe_gather_routes
+// copies a block's.
+kernel void moe_merge_rows(device const bfloat *staged [[buffer(0)]],
+                           device const uint *grouped_rows [[buffer(1)]],
+                           device bfloat *expert_output [[buffer(2)]],
+                           constant MoeMergeRowsParams &params [[buffer(3)]],
+                           uint2 group [[threadgroup_position_in_grid]],
+                           uint thread_index [[thread_index_in_threadgroup]]) {
+  const uint first_row = group.x * params.block_rows;
+  const uint end_row = min(first_row + params.block_rows, params.rows);
+  const uint column = group.y * 256 + (thread_index % 32) * 8;
+  for (uint row = first_row + thread_index / 32; row < end_row; row += 8) {
+    const uint grouped = grouped_rows[row];
+    if (grouped == ~0u)
+      continue;
+    *reinterpret_cast<device uint4 *>(expert_output + ulong(grouped) * params.hidden_size + column) =
+        *reinterpret_cast<device const uint4 *>(staged + ulong(row) * params.hidden_size + column);
+  }
+}
+
 // Row `row`'s combined value at `dimension`: its residual plus each route's
 // expert output times its routing weight, in route order, in fp32.
 inline float moe_combine_value(device const bfloat *expert_output, device const uint *route_rows,

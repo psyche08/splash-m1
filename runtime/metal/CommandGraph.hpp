@@ -3,6 +3,7 @@
 #include "MetalBackend.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -157,14 +158,17 @@ public:
   // whether the GPU spins through it, and `then` runs once the work after it
   // may go. `beside` adds dispatches, and nothing else, that run while
   // `work` runs and use no 128-byte line of `writes`, the buffers `work`
-  // writes (EventStep::beside).
+  // writes (EventStep::beside). `pickupSpin`, where longer than the runner's
+  // spin for any step, is how long the runner spins for the work before this
+  // one (EventStep::pickupSpin).
   void host(std::function<void()> work, std::function<void(const HostStepTiming &)> timed = {},
             HostStepGpu gpu = HostStepGpu::Idle, std::function<void()> then = {},
-            const std::function<void()> &beside = {}, std::vector<MetalBuffer> writes = {}) {
+            const std::function<void()> &beside = {}, std::vector<MetalBuffer> writes = {},
+            std::chrono::nanoseconds pickupSpin = {}) {
     joinHost();
     const size_t step = events_.size(), before = dispatches_.size();
     events_.push_back({before, {}, 0, EventStep::Kind::Host, std::move(work), std::move(timed), gpu,
-                       std::move(then), 0, std::move(writes)});
+                       std::move(then), 0, std::move(writes), pickupSpin});
     if (!beside) return;
     beside();
     if (events_.size() != step + 1) throw std::logic_error("a host step's beside work adds dispatches only");

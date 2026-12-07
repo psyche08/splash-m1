@@ -223,6 +223,10 @@ NSUInteger checkEvents(std::span<const EventStep> events, size_t dispatches, NSU
             throw MetalBackendError("only a host step keeps the GPU awake");
         if ((step.beside || !step.writes.empty()) && step.kind != EventStep::Kind::Host)
             throw MetalBackendError("only a host step has beside dispatches and writes buffers");
+        if (step.pickupSpin != step.pickupSpin.zero() && step.kind != EventStep::Kind::Host)
+            throw MetalBackendError("only a host step has a pickup spin");
+        if (step.pickupSpin < step.pickupSpin.zero() || step.pickupSpin > kMaximumPickupSpin)
+            throw MetalBackendError("a host step's pickup spin is between zero and a second");
         if (std::ranges::any_of(step.writes, [](const MetalBuffer &buffer) { return !buffer; }))
             throw MetalBackendError("a host step writes an empty buffer");
         if (step.before < before)
@@ -702,6 +706,11 @@ struct HostSteps {
         __weak id<MTLCommandBuffer> besideBefore = nil;
         // The buffer of the step's own beside dispatches, if any.
         __weak id<MTLCommandBuffer> beside = nil;
+        // How long the runner spins for the step, where longer than its spin
+        // for any step (EventStep::pickupSpin).
+        std::chrono::nanoseconds pickupSpin{};
+        // When the runner began to wait for the step, on the clock of pickup.
+        double awaited = 0.0;
     };
     __strong id<MTLSharedEvent> readyEvent = nil;
     // The last buffer of beside dispatches handed on (the encoder's alone).
@@ -754,8 +763,9 @@ struct HostSteps {
         std::lock_guard lock(mutex);
         return failure;
     }
-    void ran(Step &step, double pickup, double done) {
+    void ran(Step &step, double awaited, double pickup, double done) {
         std::lock_guard lock(mutex);
+        step.awaited = awaited;
         step.pickup = pickup;
         step.done = done;
     }
@@ -772,10 +782,12 @@ struct HostSteps {
             timing.pickupSeconds = std::max(0.0, step.pickup - before.GPUEndTime);
             timing.workSeconds = step.done - step.pickup;
             timing.resumeSeconds = std::max(0.0, after.GPUStartTime - step.done);
+            timing.awaited = step.awaited;
             timing.beforeEnd = before.GPUEndTime;
             timing.pickup = step.pickup;
             timing.done = step.done;
             timing.afterStart = after.GPUStartTime;
+            timing.afterEnd = after.GPUEndTime;
             if (id<MTLCommandBuffer> beside = step.beside) {
                 timing.besideStart = beside.GPUStartTime;
                 timing.besideEnd = beside.GPUEndTime;
@@ -827,11 +839,12 @@ struct HostSteps {
 // more than 5 ms of GPU work. Streamed decode runs 4% faster than with a
 // runner that blocks at once (M5 Max, ISTA Q2_0 with 16G of experts: pickup
 // 26 against 70 us), for about half a core while a streamed command runs;
-// waking through MTLSharedEventListener took about 0.3 ms. Once stopping it no
-// longer waits: a step whose work before it has completed still runs, and the
-// others return without running, which commits the buffers after them, so
-// their commands drain; it waits for the work of a step that is running,
-// which nothing can interrupt.
+// waking through MTLSharedEventListener took about 0.3 ms. A step that asks
+// for a longer spin gets it, for itself alone (EventStep::pickupSpin). Once
+// stopping it no longer waits: a step whose work before it has completed
+// still runs, and the others return without running, which commits the
+// buffers after them, so their commands drain; it waits for the work of a
+// step that is running, which nothing can interrupt.
 class HostStepRunner final {
 public:
     HostStepRunner() : thread_([this] { run(); }) {}
@@ -862,10 +875,13 @@ private:
 
     // Whether `event` reached `value`, which `before` signals, before the
     // runner was stopped. A buffer that fails may end without its signal, so
-    // the wait also ends at its failure.
-    bool reached(id<MTLSharedEvent> event, uint64_t value, id<MTLCommandBuffer> before) const {
+    // the wait also ends at its failure. It spins on the value for the longer
+    // of kHostStepSpin and `spin`, the step's own, and then sleeps on the
+    // event; the spin looks at the stop and at the failure every time round.
+    bool reached(id<MTLSharedEvent> event, uint64_t value, id<MTLCommandBuffer> before,
+                 std::chrono::nanoseconds spin) const {
         const auto ended = [&] { return stopping_ || before.status == MTLCommandBufferStatusError; };
-        const auto spinEnd = AwakeClock::now() + kHostStepSpin;
+        const auto spinEnd = AwakeClock::now() + std::max<std::chrono::nanoseconds>(kHostStepSpin, spin);
         while (event.signaledValue < value) {
             if (ended()) return false;
             if (AwakeClock::now() < spinEnd) continue;
@@ -894,8 +910,11 @@ private:
                 bool worked = false;
                 std::optional<double> returned;
                 // A halted command's step still waits for the work before
-                // it, which the event's value then follows.
-                const bool ready = before && reached(steps.readyEvent, step.ready, before) &&
+                // it, which the event's value then follows, with no spin of
+                // its own: it does not run.
+                const double awaited = awakeSeconds();
+                const auto spin = steps.halted ? std::chrono::nanoseconds::zero() : step.pickupSpin;
+                const bool ready = before && reached(steps.readyEvent, step.ready, before, spin) &&
                                    before.status != MTLCommandBufferStatusError &&
                                    besideBefore.status != MTLCommandBufferStatusError;
                 // The signal the step's spin waits for (HostSteps).
@@ -912,7 +931,7 @@ private:
                         steps.fail("host step failed");
                     }
                     returned = awakeSeconds();
-                    steps.ran(step, pickup, *returned);
+                    steps.ran(step, awaited, pickup, *returned);
                 } else if (stopping_) {
                     steps.fail("host step not run: the backend stopped");
                 }
@@ -1847,7 +1866,7 @@ struct MetalBackend::Impl {
         if (!made.next) failEncoding("unable to create Metal command buffer");
         steps->steps.push_back(
             {ready, step.work, step.timed, step.then, command, made.next, 0.0, 0.0, released, steps->lastBeside,
-             made.beside});
+             made.beside, step.pickupSpin});
         if (made.beside) steps->lastBeside = made.beside;
         // `leading` holds the buffers handed on, nothing failing in between.
         leading.push_back(command);

@@ -68,6 +68,7 @@ using splash::test::rejects;
 using splash::test::sharedBuffer;
 using splash::test::writeFile;
 using splash::metal::MetalBuffer;
+using splash::metal::kMaximumPickupSpin;
 using splash::metal::kResidencyKeepAliveSeconds;
 
 // The watchdog limit of the tests whose commands the GPU holds for 200 ms.
@@ -3487,6 +3488,189 @@ void blockedHostStepRunnerStopsPromptly(const std::string &metallibPath) {
     require(teardown < 0.5, "destroying a backend whose runner blocked on a step took " + std::to_string(teardown) + " s");
 }
 
+// The CPU time the calling thread has used, in seconds.
+double threadCpuSeconds() {
+    return static_cast<double>(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) * 1e-9;
+}
+
+// A host step's pickup spin (EventStep::pickupSpin) is that step's alone. A
+// wait holds the work before each of a command's four steps for 60 ms: the
+// runner uses its core through the hold before the step that asks for a spin
+// longer than the hold, for about the spin before the step that asks for one
+// of 20 ms, and for about its own 5 ms before the two steps that ask for
+// none, one ahead of those two and one behind them; every step is served in
+// its turn. The spin ends as the runner's own does. A backend destroyed
+// while its runner spins for a step is destroyed at once, not at the spin's
+// end, and its command drains without the step; a step whose buffer before
+// it fails without its signal while the runner spins for it is given up at
+// once. The step after one that threw does not run, and gets no spin of its
+// own. Submission refuses a spin on a step that is no host step, one below
+// zero and one longer than kMaximumPickupSpin, and CommandGraph::host hands a
+// step's spin on.
+void hostStepPickupSpin(const std::string &metallibPath) {
+    using namespace std::chrono_literals;
+    constexpr uint32_t kSteps = 4;
+    constexpr auto kHold = 60ms, kShortSpin = 20ms;
+    // The spin each step asks for.
+    constexpr std::array<std::chrono::nanoseconds, kSteps> kSpins{0ms, kMaximumPickupSpin, kShortSpin, 0ms};
+    const uint32_t count = 1, one = 1;
+    {
+        MetalBackend backend(metallibPath);
+        MetalBuffer buffer = sharedBuffer(backend, sizeof(uint32_t));
+        auto *value = static_cast<volatile uint32_t *>(buffer.contents());
+        *value = 0;
+        const std::vector<ComputeDispatch> dispatches(kSteps + 1, addition(buffer, count, one));
+        const SharedEvent hold = backend.newSharedEvent();
+        // What each step saw of the command's work, and the runner's CPU time
+        // as it took the step up and as the step returned.
+        std::array<uint32_t, kSteps> seen{};
+        std::array<double, kSteps> taken{}, returned{};
+        std::array<std::atomic<bool>, kSteps> ran{};
+        std::vector<EventStep> steps;
+        for (uint32_t step = 0; step < kSteps; ++step) {
+            steps.push_back({step, hold, step + 1, EventStep::Kind::Wait});
+            EventStep host{step + 1, {}, 0, EventStep::Kind::Host, [&, step] {
+                               taken[step] = threadCpuSeconds();
+                               seen[step] = *value;
+                               returned[step] = threadCpuSeconds();
+                               ran[step] = true;
+                           }};
+            host.pickupSpin = kSpins[step];
+            steps.push_back(std::move(host));
+        }
+        CommandTicket ticket = backend.submitCommandAsync(Command{dispatches, steps});
+        for (uint32_t step = 0; step < kSteps; ++step) {
+            std::this_thread::sleep_for(kHold);
+            hold.signal(step + 1);
+            require(waitFor([&] { return ran[step].load(); }, std::chrono::seconds(5)),
+                    "a host step was not served once the work before it ended");
+        }
+        (void)ticket.wait();
+        require(seen == std::array<uint32_t, kSteps>{1, 2, 3, 4} && *value == kSteps + 1 && backend.healthy(),
+                "host steps with pickup spins ran out of order or unseen by the GPU");
+        // The runner's CPU time through its wait for each step: from the
+        // step before it returning, or from the runner's start.
+        std::array<double, kSteps> spun{};
+        for (uint32_t step = 0; step < kSteps; ++step) spun[step] = taken[step] - (step ? returned[step - 1] : 0.0);
+        std::cout << "  the runner's CPU time through a hold of 60 ms: " << spun[0] * 1e3 << " ms plain, "
+                  << spun[1] * 1e3 << " ms with a longer spin, " << spun[2] * 1e3 << " ms with a spin of 20 ms, "
+                  << spun[3] * 1e3 << " ms plain after them\n";
+        const double held = std::chrono::duration<double>(kHold).count();
+        const double shortSpin = std::chrono::duration<double>(kShortSpin).count();
+        require(spun[0] < 0.6 * shortSpin && spun[3] < 0.6 * shortSpin,
+                "the runner spun for a step that asked for no spin: " + std::to_string(spun[0]) + " s, and after a "
+                "step that asked for one " + std::to_string(spun[3]) + " s");
+        require(spun[1] >= 0.6 * held, "the runner did not spin through the wait for a step that asked for it: " +
+                                           std::to_string(spun[1]) + " s");
+        require(spun[2] >= 0.6 * shortSpin && spun[2] < 0.6 * held,
+                "the runner did not spin for a step for as long as the step asked: " + std::to_string(spun[2]) + " s");
+    }
+    // The runner spins for the step as the backend is destroyed, or as the
+    // buffer before the step fails without its signal.
+    for (const bool fault : {false, true}) {
+        auto backend = std::make_unique<MetalBackend>(metallibPath);
+        MetalBuffer buffer = sharedBuffer(*backend, sizeof(uint32_t));
+        auto *value = static_cast<volatile uint32_t *>(buffer.contents());
+        *value = 0;
+        const std::vector<ComputeDispatch> dispatches(2, addition(buffer, count, one));
+        const SharedEvent hold = backend->newSharedEvent();
+        bool ran = false;
+        std::vector<EventStep> steps{{0, hold, 1, EventStep::Kind::Wait},
+                                     {1, {}, 0, EventStep::Kind::Host, [&] { ran = true; }}};
+        steps[1].pickupSpin = kMaximumPickupSpin;
+        id<MTLCommandBuffer> command = [[MTLCreateSystemDefaultDevice() newCommandQueue] commandBuffer];
+        std::string error;
+        double seconds = 0.0;
+        {
+            MethodReplacement signal(command, @selector(encodeSignalEvent:value:),
+                                     reinterpret_cast<IMP>(failBeforeFirstHostStep));
+            originalSignalEncoding = signal.original;
+            MethodReplacement status(command, @selector(status), reinterpret_cast<IMP>(terminalCommandStatus));
+            originalCommandStatus = status.original;
+            MethodReplacement failure(command, @selector(error), reinterpret_cast<IMP>(failedCommandError));
+            originalCommandError = failure.original;
+            failFirstHostStep = fault;
+            CommandTicket ticket = backend->submitCommandAsync(Command{dispatches, steps});
+            std::this_thread::sleep_for(30ms);
+            const auto ending = std::chrono::steady_clock::now();
+            if (!fault) backend.reset();
+            hold.signal(1);
+            try {
+                (void)ticket.wait();
+            } catch (const MetalBackendError &caught) {
+                error = caught.what();
+            }
+            seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - ending).count();
+        }
+        failFirstHostStep = false;
+        failedCommand.store(nullptr);
+        const std::string expected = fault ? "Metal command 1 failed: test fault before a signal"
+                                           : "host step not run: the backend stopped";
+        require(!ran && *value == 2 && error.find(expected) != std::string::npos,
+                std::string("a command whose step the runner spun for as ") +
+                    (fault ? "the buffer before it failed" : "the backend was destroyed") + " ran the step (" +
+                    std::to_string(ran) + "), or its work stopped at " + std::to_string(*value) +
+                    ", or it failed with \"" + error + "\"");
+        require(seconds < 0.5, std::string("the runner's spin for a step outlasted ") +
+                                   (fault ? "the failure of the buffer before it: " : "its backend's destruction: ") +
+                                   std::to_string(seconds) + " s");
+    }
+    // A halted command: through the hold before its second step the whole
+    // process, the runner with it, uses less CPU time than a spin would.
+    {
+        MetalBackend backend(metallibPath);
+        MetalBuffer buffer = sharedBuffer(backend, sizeof(uint32_t));
+        auto *value = static_cast<volatile uint32_t *>(buffer.contents());
+        *value = 0;
+        const std::vector<ComputeDispatch> dispatches(3, addition(buffer, count, one));
+        const SharedEvent hold = backend.newSharedEvent();
+        std::atomic<bool> threw{false};
+        bool second = false;
+        std::vector<EventStep> steps{{1, {}, 0, EventStep::Kind::Host,
+                                      [&] {
+                                          threw = true;
+                                          throw std::runtime_error("test host failure");
+                                      }},
+                                     {1, hold, 1, EventStep::Kind::Wait},
+                                     {2, {}, 0, EventStep::Kind::Host, [&] { second = true; }}};
+        steps[2].pickupSpin = kMaximumPickupSpin;
+        CommandTicket ticket = backend.submitCommandAsync(Command{dispatches, steps});
+        require(waitFor([&] { return threw.load(); }, std::chrono::seconds(5)), "a host step did not run");
+        const auto processCpu = [] { return clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID); };
+        const uint64_t before = processCpu();
+        std::this_thread::sleep_for(kHold);
+        const double used = static_cast<double>(processCpu() - before) * 1e-9;
+        hold.signal(1);
+        rejects([&] { (void)ticket.wait(); }, "host step failed: test host failure",
+                "a command whose host step threw did not fail");
+        require(!second && *value == 3, "a halted command ran its later step or stopped its work");
+        require(used < 0.5 * std::chrono::duration<double>(kHold).count(),
+                "the runner spun for a step of a halted command: the process used " + std::to_string(used) + " s");
+    }
+    MetalBackend backend(metallibPath);
+    MetalBuffer buffer = sharedBuffer(backend, sizeof(uint32_t));
+    const std::vector<ComputeDispatch> dispatches(2, addition(buffer, count, one));
+    const auto submit = [&](EventStep step, std::chrono::nanoseconds spin) {
+        step.pickupSpin = spin;
+        (void)backend.submitCommandAsync(Command{dispatches, {&step, 1}}).wait();
+    };
+    rejects([&] { submit({1, backend.newSharedEvent(), 1, EventStep::Kind::Signal}, 1ms); },
+            "only a host step has a pickup spin", "a signal with a pickup spin was submitted");
+    for (const std::chrono::nanoseconds spin : {std::chrono::nanoseconds(-1), kMaximumPickupSpin + 1ns})
+        rejects([&] { submit({1, {}, 0, EventStep::Kind::Host, [] {}}, spin); }, "between zero and a second",
+                "a host step with a pickup spin of " + std::to_string(spin.count()) + " ns was submitted");
+    require(backend.healthy() && BackendInstrumentation::submittedCommands(backend) == 0,
+            "a refused pickup spin marked the backend unhealthy or submitted work");
+    CommandGraph graph;
+    graph.add("test_add_u32", {buffer}, {1, 1, 1}, {1, 1, 1});
+    graph.host([] {}, {}, HostStepGpu::Idle, {}, {}, {}, kShortSpin);
+    graph.host([] {});
+    require(graph.command().events.size() == 2 && graph.command().events[0].pickupSpin == kShortSpin &&
+                graph.command().events[1].pickupSpin == std::chrono::nanoseconds::zero(),
+            "CommandGraph::host did not hand a step's pickup spin on, or gave one to a step that asked for none");
+    std::cout << "PASS a host step's pickup spin is its own and ends as the runner's\n";
+}
+
 void run(const std::string &metallibPath) {
     NSData *libraryData = [NSData dataWithContentsOfFile:
         [NSString stringWithUTF8String:metallibPath.c_str()]];
@@ -3852,6 +4036,7 @@ std::span<const splash::test::TestCase> behaviourTests() {
         {"watchdogFollowsHostSteps", [] { watchdogFollowsHostSteps(metallib); }},
         {"hostStepOutlastsTheGpuWaitLimit", [] { hostStepOutlastsTheGpuWaitLimit(metallib); }},
         {"blockedHostStepRunnerStops", [] { (void)blockedHostStepRunnerStops(metallib); }},
+        {"hostStepPickupSpin", [] { hostStepPickupSpin(metallib); }},
         {"allocationDoesNotRequestResidency", [] { allocationDoesNotRequestResidency(metallib); }},
         {"residencyRacesTheHeartbeat", [] { residencyRacesTheHeartbeat(metallib); }},
         {"residencyEndsWithoutBlits", [] { residencyEndsWithoutBlits(metallib); }},

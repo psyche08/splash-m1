@@ -10,7 +10,8 @@ namespace splash::ops {
 // "trace" observes route counts only. A group3/ prefix packs same-capacity
 // entries of one layer together. Each entry is layer:expert:rows.
 // SPLASH_MOE_ANE_TIMING=1 in its environment, read with the profile, turns the
-// timing probes of the hot layers on.
+// timing probes of the hot layers on; 2 turns them on and gives each hot
+// layer's merge a command buffer of its own, which times it.
 class HotExperts final {
 public:
   static void configure(std::string profile);
@@ -20,17 +21,27 @@ public:
   static void report(const metal::CommandTiming &command);
   static std::unique_ptr<HotExperts> create(metal::MetalBackend &backend, uint32_t layers, uint32_t experts);
   ~HotExperts();
+  // The rows the ANE computed that reached an expert output, and the
+  // evaluations it completed.
   uint64_t completedRows() const;
   uint64_t completedEvaluations() const;
   bool takes(uint32_t layer) const;
   // Immediately after the grouping of a step whose every route has its
   // grouped row: partition whole tiles, preserving first_row, beside the
-  // gather, run the cold passes beside the ANE, and replay failed hot tiles on
-  // Metal. `gather` adds the step's gather: over the tiles, or with true the
-  // one that uses neither the tiles nor their count, which the partition
-  // writes. A layer left to the GPU gathers over the tiles ahead of its passes.
+  // gather, run the cold passes beside the ANE, whose host step stages its
+  // rows and publishes them, and after both merge the published rows on Metal
+  // and replay there the hot tiles of every evaluation that failed. `gather`
+  // adds the step's gather: over the tiles, or with true the one that uses
+  // neither the tiles nor their count, which the partition writes. `passes`
+  // adds the passes of a range (MOE_TILES_*) over the tiles and the count of
+  // the buffers it is given: the step's, or the step's with the tiles to
+  // replay and their count in their place. A layer left to the GPU gathers
+  // over the tiles ahead of its passes. The backend's runner spins for the
+  // partition's host step through the GPU's work from one hot layer to the
+  // next: a core is busy while a command with hot layers runs.
   void add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffers &buffers, const BlockMoeWeights &weights,
-           const MoePlan &plan, const std::function<void(bool)> &gather, const std::function<void(uint32_t)> &passes);
+           const MoePlan &plan, const std::function<void(bool)> &gather,
+           const std::function<void(uint32_t, const MoeBuffers &)> &passes);
 
 private:
   struct Impl;

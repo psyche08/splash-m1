@@ -5,6 +5,7 @@
 #include "metal/DeviceCapabilities.hpp"
 #include "metal/InlineVector.hpp"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -191,11 +192,14 @@ struct HostStepTiming {
   double workSeconds = 0.0;
   double resumeSeconds = 0.0;
   // The round trip's instants on that clock, for a step timed against its
-  // command's other steps: the GPU end of the work before the step, the
-  // runner taking it up, its work's return and the GPU start of the work
-  // after it; and the GPU start and end of the buffer of its beside
-  // dispatches (EventStep::beside), zero for a step without any.
-  double beforeEnd = 0.0, pickup = 0.0, done = 0.0, afterStart = 0.0;
+  // command's other steps: the runner beginning to wait for the step, once
+  // the step before it on the runner returned and it was queued; the GPU end
+  // of the work before the step, the runner taking it up, its work's return,
+  // and the GPU start and end of the buffer after it, which holds the work
+  // after it up to the next event step; and the GPU start and end of the
+  // buffer of its beside dispatches (EventStep::beside), zero for a step
+  // without any.
+  double awaited = 0.0, beforeEnd = 0.0, pickup = 0.0, done = 0.0, afterStart = 0.0, afterEnd = 0.0;
   double besideStart = 0.0, besideEnd = 0.0;
 };
 
@@ -275,7 +279,22 @@ enum class HostStepGpu : uint8_t {
 // wait() throws its message). The failure also names, of the steps that ran,
 // the longest work and the longest pickup (from the end of the GPU work
 // before a step to its start), so that a failed command tells which step held
-// it up. Once a command completed without a failure, `timed`
+// it up.
+// The runner waits for the work before a step on the step's event: it spins
+// on the event's value for 5 ms and then sleeps on the event. A step's
+// `pickupSpin`, where longer, is how long the runner spins for that step
+// instead, kMaximumPickupSpin at most, before it sleeps as for any step: for
+// a step the GPU waits for whose work before it takes tens of milliseconds
+// and ends within the spin (a MoE hot layer's classify step,
+// ops::HotExperts). A runner that slept through such work takes the step up
+// late at times, by milliseconds, and its work runs slower for a while after
+// (M1 Max); one that spun takes it up about 55 us after that work ended, at
+// the price of a core busy through the wait. The spin is that step's alone,
+// whatever steps its command and the runner's queue hold, and ends as the
+// runner's own does: at the step's event, at the failure of the buffer before
+// the step and as the runner stops. A step that follows one of its command
+// that did not run or threw, and so does not run, gets the runner's own wait.
+// Once a command completed without a failure, `timed`
 // gets the round trip of each of its host steps (HostStepTiming) on Metal's
 // completion thread; one that throws marks the backend unhealthy, as a
 // completion callback that throws does. A command run under dispatch
@@ -303,7 +322,14 @@ struct EventStep {
   // the buffers its work writes, of which they use no 128-byte line.
   size_t beside = 0;
   std::vector<MetalBuffer> writes{};
+  // How long the runner spins for the work before a host step, where longer
+  // than its spin for any step: kMaximumPickupSpin at most.
+  std::chrono::nanoseconds pickupSpin{};
 };
+
+// The longest a host step has the runner spin for it (EventStep::pickupSpin):
+// a step whose work before it takes longer leaves the runner asleep.
+inline constexpr std::chrono::nanoseconds kMaximumPickupSpin = std::chrono::seconds(1);
 
 // What one submission encodes: its dispatches in order, and the event steps
 // between them in the order of their `before`.

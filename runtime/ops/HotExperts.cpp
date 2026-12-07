@@ -69,13 +69,19 @@ std::vector<HotExpertSpec> parse(std::string_view text) {
 // host step to HotExperts::report. A call's parts count once per ANE
 // evaluation, every other part once per hot layer of the command (a step).
 // A hot layer runs GPU buffer A (routing), buffer G (the gather) beside the
-// classify step, buffer C (the cold passes) beside the evaluate step, the
-// merge step, and buffer E (the replay pass, the combine and the layers' work
-// up to the next hot layer's classify step). The classify step and G end at
-// the later of the step's return and G's GPU end, from which the parts after
-// the two count (classify_resume, evaluate_signal, evaluate_pickup). Both
-// steps beside C end at the later of the two, the join.
+// classify step, buffer C (the cold passes) beside the evaluate step, and
+// buffer E (the merge of the rows that step published, the replay passes, the
+// combine and the layers' work up to the next hot layer's classify step),
+// which is committed as the evaluate step returns. The classify step and G
+// end at the later of the step's return and G's GPU end, from which the parts
+// after the two count (classify_resume, evaluate_signal, evaluate_pickup).
+// The evaluate step and C end at the later of the two, the join.
 enum Part : size_t {
+  // From the runner beginning to wait for the classify step, as the evaluate
+  // step of the hot layer before it returned or, for a command's first, as
+  // the step was queued, to A's GPU end: the wait the runner spins through
+  // (kClassifyPickupSpin).
+  ClassifyWait,
   // G's GPU start less A's GPU end, and G from its GPU start to its end.
   GatherStart,
   GatherGpu,
@@ -116,25 +122,15 @@ enum Part : size_t {
   Margin,
   AneLate,
   GpuLate,
-  // Less C's GPU end: the GPU end of the buffer that signals the merge step,
-  // which holds nothing else and is committed once the evaluate step
-  // returned, and the runner taking the merge step up. Negative where the
-  // merge step did not wait for C.
-  MergeSignalAfterCold,
-  MergePickupAfterCold,
-  // The runner taking the merge step up, from the evaluate step's return
-  // and from the join.
-  MergePickupAfterEvaluate,
-  MergePickup,
-  // The merge step's work, of it the copies of the evaluations' rows into
-  // the expert output and the lines it writes to stderr, from its return to
-  // E's GPU start, and from C's GPU end to E's GPU start: the time the GPU
-  // idles around the step, which counts a positive margin.
-  MergeWork,
-  MergeCopy,
-  MergePrint,
-  MergeResume,
+  // From the join to E's GPU start, and from C's GPU end to E's GPU start:
+  // the time the GPU idles between the cold passes and the merge, which
+  // counts a positive margin.
+  EvaluateResume,
   MergeGap,
+  // With SPLASH_MOE_ANE_TIMING=2 alone, which gives the merge a buffer of its
+  // own, one more per hot layer than the layer otherwise takes: that buffer
+  // from its GPU start to its end.
+  MergeGpu,
   // An evaluation (ExpertProgram::evaluate): the conversion of its rows into
   // the input surface, the call that queues it, from before that call to the
   // ANE's completion report (the call's time counts in it), from the report
@@ -153,12 +149,11 @@ enum Part : size_t {
   Parts
 };
 constexpr std::array<const char *, Parts> partNames = {
-    "gather_start", "gather_gpu", "classify_pickup", "classify_work", "classify_margin", "classify_late",
-    "gather_late", "classify_resume", "classify_gap", "evaluate_signal", "evaluate_pickup", "evaluate_work",
-    "cold_after_signal", "cold_gpu", "margin", "ane_late", "gpu_late", "merge_signal_after_cold",
-    "merge_pickup_after_cold", "merge_pickup_after_evaluate", "merge_pickup", "merge_work", "merge_copy",
-    "merge_print", "merge_resume", "merge_gap", "call_convert_in", "call_submit", "call_engine", "call_wake",
-    "call_convert_out", "step_convert_in", "step_submit", "step_engine", "step_wake", "step_convert_out"};
+    "classify_wait", "gather_start", "gather_gpu", "classify_pickup", "classify_work", "classify_margin",
+    "classify_late", "gather_late", "classify_resume", "classify_gap", "evaluate_signal", "evaluate_pickup",
+    "evaluate_work", "cold_after_signal", "cold_gpu", "margin", "ane_late", "gpu_late", "evaluate_resume",
+    "merge_gap", "merge_gpu", "call_convert_in", "call_submit", "call_engine", "call_wake", "call_convert_out",
+    "step_convert_in", "step_submit", "step_engine", "step_wake", "step_convert_out"};
 // The upper bounds of the buckets a part's times fall in by their magnitude,
 // but the last bucket's, in microseconds.
 constexpr std::array<double, 9> bucketBounds = {50, 100, 200, 400, 800, 1600, 3200, 6400, 12800};
@@ -174,7 +169,8 @@ struct TimingProbe {
     std::array<uint32_t, bucketBounds.size() + 1> counts{};
     std::array<double, bucketBounds.size() + 1> sums{};
   };
-  bool on = false;
+  // Whether the probes are on, and whether the merge has a buffer of its own.
+  bool on = false, split = false;
   std::mutex mutex;
   std::array<Span, Parts> parts{};
 
@@ -198,14 +194,14 @@ struct TimingProbe {
     for (size_t part = 0; part < times.size(); ++part)
       add(first + part, times[part]);
   }
-  // A hot layer's three round trips, once its command completed.
-  void step(const metal::HostStepTiming &classify, const metal::HostStepTiming &evaluate,
-            const metal::HostStepTiming &merge) {
+  // A hot layer's two round trips, once its command completed.
+  void step(const metal::HostStepTiming &classify, const metal::HostStepTiming &evaluate) {
     const double gatherStart = classify.besideStart, gatherEnd = classify.besideEnd;
     const double coldStart = evaluate.besideStart, coldEnd = evaluate.besideEnd;
     const double classifyMargin = classify.done - gatherEnd, joined = std::max(classify.done, gatherEnd);
     const double margin = evaluate.done - coldEnd;
     const std::lock_guard hold(mutex);
+    add(ClassifyWait, classify.beforeEnd - classify.awaited);
     add(GatherStart, gatherStart - classify.beforeEnd);
     add(GatherGpu, gatherEnd - gatherStart);
     add(ClassifyPickup, classify.pickup - classify.beforeEnd);
@@ -221,13 +217,10 @@ struct TimingProbe {
     add(ColdGpu, coldEnd - coldStart);
     add(Margin, margin);
     add(margin > 0 ? AneLate : GpuLate, std::abs(margin));
-    add(MergeSignalAfterCold, merge.beforeEnd - coldEnd);
-    add(MergePickupAfterCold, merge.pickup - coldEnd);
-    add(MergePickupAfterEvaluate, merge.pickup - evaluate.done);
-    add(MergePickup, merge.pickup - std::max(evaluate.done, coldEnd));
-    add(MergeWork, merge.done - merge.pickup);
-    add(MergeResume, merge.afterStart - merge.done);
-    add(MergeGap, merge.afterStart - coldEnd);
+    add(EvaluateResume, evaluate.afterStart - std::max(evaluate.done, coldEnd));
+    add(MergeGap, evaluate.afterStart - coldEnd);
+    if (split)
+      add(MergeGpu, evaluate.afterEnd - evaluate.afterStart);
   }
 } probe;
 // The awake clock's seconds, which a command buffer's GPU times count too,
@@ -267,12 +260,34 @@ std::vector<_Float16> unpack(const QuantizedSegment &s, uint32_t expert, uint32_
   return result;
 }
 
+// How long the runner spins for a hot layer's classify step
+// (metal::EventStep::pickupSpin). It waits for that step from the return of
+// the evaluate step of the hot layer before it, through the rest of that
+// layer's buffer C, its buffer E and this layer's buffer A (TimingProbe): on
+// an M1 Max, for a 3763-token prompt's two chunks, 34 to 59 ms (312 waits:
+// the median 42.5 ms, the longest 59.3 ms), and 26 to 39 ms for a command's
+// first hot layer, from the step's queueing. A runner that slept on the
+// step's event that long took the step up late in about 24 of a prompt's 80
+// layer-steps and worked slowly for a while after, its conversions for the
+// ANE about 1.6 times as long, and the GPU idled through both: about 1.15 ms
+// a layer-step around the classify step, against about 0.15 ms where the
+// runner spun, at the price of a core busy through a prefill command with
+// hot layers. The bound is 1.7 times the longest wait measured, which leaves
+// room for a GPU slowed by as much and for a longer history. Past it the
+// runner sleeps as it does for any step: a layer far longer than these gives
+// the spin a tenth of a second of a core at most, and loses to a late step
+// about a millisecond of its own much longer time.
+constexpr auto kClassifyPickupSpin = std::chrono::milliseconds(100);
+
 struct ExpertGroup;
+// An expert of a hot layer's step: the first of the layer's staged rows that
+// is its own (Stage), of its capacity; the grouped rows the classify step
+// picked for it; and whether the evaluate step published them.
 struct Job {
   ExpertGroup *group;
   HotExpertSpec spec;
+  uint32_t staged;
   std::vector<uint32_t> rows;
-  std::vector<uint16_t> output;
   bool succeeded = false;
 };
 
@@ -345,7 +360,10 @@ public:
     binding_.emplace(program_->bind(program_->procedure("expert"), std::span(&input_, 1), output_));
   }
 
-  bool evaluate(std::span<Job> jobs, const uint16_t *input, EvaluationTimes &times) {
+  // Evaluates the jobs' rows of `input`, the grouped rows, into their staged
+  // rows of `staged`. False where it failed or an output is not finite: the
+  // staged rows then hold whatever it wrote so far.
+  bool evaluate(std::span<const Job> jobs, const uint16_t *input, uint16_t *staged, EvaluationTimes &times) {
     const double begun = stamp();
     auto x = static_cast<_Float16 *>(input_.buffer.contents());
     const size_t stride = input_.strideBytes / sizeof(*x);
@@ -377,14 +395,14 @@ public:
     const double woken = stamp();
     auto y = static_cast<const _Float16 *>(output_.buffer.contents());
     for (size_t g = 0; g < jobs.size(); ++g) {
-      auto &job = jobs[g];
-      job.output.resize(job.rows.size() * hidden_);
+      const auto &job = jobs[g];
+      uint16_t *output = staged + size_t(job.staged) * hidden_;
       for (size_t r = 0; r < job.rows.size(); ++r)
         for (uint32_t col = 0; col < hidden_; ++col) {
           const float value = y[(g * hidden_ + col) * (output_.strideBytes / 2) + r];
           if (!std::isfinite(value))
             return false;
-          job.output[r * hidden_ + col] = toBf16(value);
+          output[r * hidden_ + col] = toBf16(value);
         }
     }
     times = {filled - begun, queued - filled, done->at - filled, woken - done->at, stamp() - woken};
@@ -409,19 +427,35 @@ struct ExpertGroup {
 struct Batch {
   std::vector<Job> jobs;
 };
+// What the host steps of a scratch's hot layers hand the buffer after the
+// cold passes, in Shared tensors of their own, which no pass beside a step
+// binds: the rows the evaluate step staged, a job's from its first on; each
+// staged row's grouped row, ~0u for none; the hot tiles to replay; and the
+// control (MoeHotControl). A scratch's layers share them as they share the
+// scratch: one's buffer after the cold passes ended by the next one's
+// classify step.
+struct Stage {
+  metal::MetalBuffer rows, routes, tiles, control;
+};
 } // namespace
 struct HotExperts::Impl {
   metal::MetalBackend &backend;
   std::map<uint32_t, std::vector<ExpertGroup>> layers;
   bool trace;
+  // The most staged rows of a layer, its experts' capacities, and the stages
+  // by the contents of their scratch's tile count.
+  uint32_t stagedRows;
+  std::map<const void *, Stage> stages;
 };
 
 void HotExperts::configure(std::string profile) {
   (void)parse(profile);
   selection = std::move(profile);
   const char *timing = std::getenv("SPLASH_MOE_ANE_TIMING");
-  if (!probe.on && timing && std::string_view(timing) == "1") {
+  const std::string_view mode = timing ? timing : "";
+  if (!probe.on && (mode == "1" || mode == "2")) {
     probe.on = true;
+    probe.split = mode == "2";
     writeStderrLine("moe-ane-timing on");
   }
 }
@@ -466,7 +500,7 @@ HotExperts::~HotExperts() = default;
 std::unique_ptr<HotExperts> HotExperts::create(metal::MetalBackend &backend, uint32_t layers, uint32_t experts) {
   if (selection.empty())
     return {};
-  auto state = std::make_unique<Impl>(Impl{backend, {}, selection == "trace"});
+  auto state = std::make_unique<Impl>(Impl{backend, {}, selection == "trace", 0, {}});
   const size_t width = selection.starts_with(groupedPrefix) ? 3 : 1;
   for (auto spec : parse(selection)) {
     if (spec.layer >= layers || spec.expert >= experts)
@@ -479,6 +513,13 @@ std::unique_ptr<HotExperts> HotExperts::create(metal::MetalBackend &backend, uin
       groups.emplace_back().specs.push_back(spec);
     else
       group->specs.push_back(spec);
+  }
+  for (const auto &[layer, groups] : state->layers) {
+    uint32_t rows = 0;
+    for (const auto &group : groups)
+      for (const auto &spec : group.specs)
+        rows += spec.rows;
+    state->stagedRows = std::max(state->stagedRows, rows);
   }
   return std::unique_ptr<HotExperts>(new HotExperts(std::move(state)));
 }
@@ -500,7 +541,7 @@ bool HotExperts::takes(uint32_t layer) const { return impl_->trace || impl_->lay
 
 void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffers &buffers,
                      const BlockMoeWeights &weights, const MoePlan &plan, const std::function<void(bool)> &gather,
-                     const std::function<void(uint32_t)> &passes) {
+                     const std::function<void(uint32_t, const MoeBuffers &)> &passes) {
   const auto scratch = buffers.scratch;
   const auto shape = plan.shape();
   const uint32_t maxTiles = plan.maximumTiles();
@@ -519,10 +560,12 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
         out << ' ' << n;
       std::fprintf(stderr, "%s\n", out.str().c_str());
     });
-    passes(MOE_TILES_ALL);
+    passes(MOE_TILES_ALL, buffers);
     return;
   }
   auto batch = std::make_shared<Batch>();
+  // The layer's staged rows: its jobs' capacities, one after another.
+  uint32_t stagedRows = 0;
   for (auto &group : impl_->layers.at(layer)) {
     if (plan.rows() < group.specs.front().rows / 2 || group.stopped)
       continue;
@@ -536,22 +579,40 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
         continue;
       }
     }
-    for (const auto &spec : group.specs)
-      batch->jobs.push_back(Job{&group, spec, {}, {}, false});
+    for (const auto &spec : group.specs) {
+      batch->jobs.push_back(Job{&group, spec, stagedRows, {}, false});
+      stagedRows += spec.rows;
+    }
   }
   if (batch->jobs.empty()) {
     gather(false);
-    passes(MOE_TILES_ALL);
+    passes(MOE_TILES_ALL, buffers);
     return;
   }
-  // The timing probes' round trips of the layer's three steps, which the
+  Stage &made = impl_->stages[scratch.tileCount.contents()];
+  if (!made.control) {
+    const auto allocate = [&](uint64_t bytes, const char *label) {
+      return impl_->backend.allocateBuffer(bytes, metal::BufferStorage::Shared, label);
+    };
+    const uint64_t rows = impl_->stagedRows;
+    // A tile holds a row at least, so the staged rows bound the hot tiles.
+    made = {allocate(rows * shape.hiddenSize * sizeof(uint16_t), "moe-hot-rows"),
+            allocate(rows * sizeof(uint32_t), "moe-hot-routes"),
+            allocate(rows * sizeof(MoeTileDescriptor), "moe-hot-tiles"),
+            allocate(sizeof(MoeHotControl), "moe-hot-control")};
+  }
+  const Stage stage = made;
+  // The merge's blocks, of a tile's rows as the gather's, and its grid once
+  // rows are published.
+  const uint32_t block = plan.tileRows(), blocks = (stagedRows + block - 1) / block;
+  const metal::DispatchSize mergeGrid{blocks, shape.hiddenSize / 256, 1};
+  // The timing probes' round trips of the layer's two steps, which the
   // command's completion hands on in their order.
-  std::function<void(const metal::HostStepTiming &)> classified, evaluated, merged;
+  std::function<void(const metal::HostStepTiming &)> classified, evaluated;
   if (probe.on) {
-    auto trips = std::make_shared<std::array<metal::HostStepTiming, 2>>();
-    classified = [trips](const metal::HostStepTiming &trip) { (*trips)[0] = trip; };
-    evaluated = [trips](const metal::HostStepTiming &trip) { (*trips)[1] = trip; };
-    merged = [trips](const metal::HostStepTiming &trip) { probe.step((*trips)[0], (*trips)[1], trip); };
+    auto classify = std::make_shared<metal::HostStepTiming>();
+    classified = [classify](const metal::HostStepTiming &trip) { *classify = trip; };
+    evaluated = [classify](const metal::HostStepTiming &trip) { probe.step(*classify, trip); };
   }
   // Phase 1: classify after routing, beside the gather, so that the GPU works
   // through the step and the buffers after it mostly queue behind that work.
@@ -563,8 +624,12 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
   // whose share differs widely from one session to the next. The step
   // reorders the tiles and writes their count's grids, none of which the
   // gather by the grouped routes uses. The GPU row map remains exactly as the
-  // router wrote it. Capacity overflow stays in the cold pass.
-  graph.host([batch, scratch, maxTiles] {
+  // router wrote it. Capacity overflow stays in the cold pass. It leaves the
+  // stage with nothing published and every hot tile to replay, which only an
+  // evaluate step that ran to its end changes. The runner spins for the step
+  // (kClassifyPickupSpin); the evaluate step follows the gather within the
+  // runner's own spin and asks for none.
+  graph.host([batch, scratch, stage, maxTiles, stagedRows, mergeGrid] {
     auto tiles = static_cast<MoeTileDescriptor *>(scratch.tileDescriptors.contents());
     auto count = static_cast<MoeTileCount *>(scratch.tileCount.contents());
     if (count->tiles > maxTiles)
@@ -594,21 +659,48 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
       });
       (picked ? hot : cold).push_back(t);
     }
+    if (hot.size() > stagedRows)
+      throw std::runtime_error("invalid MoE hot tiles");
     std::copy(hot.begin(), hot.end(), std::copy(cold.begin(), cold.end(), tiles));
     count->resident = static_cast<uint32_t>(cold.size());
     for (unsigned i = 0; i < 3; ++i) {
       count->resident_gate_up_grid[i] = count->gate_up_grid[i];
       count->resident_down_grid[i] = count->down_grid[i];
-      count->loaded_gate_up_grid[i] = count->gate_up_grid[i];
-      count->loaded_down_grid[i] = count->down_grid[i];
     }
     count->resident_gate_up_grid[1] = count->resident_down_grid[1] = count->resident;
-  }, classified, metal::HostStepGpu::Idle, {}, [&] { gather(true); }, {scratch.tileDescriptors, scratch.tileCount});
-  // Write to host-owned rows while Metal reads the same gathered input and
-  // computes disjoint experts. Publish only after both branches have joined.
+    auto routes = static_cast<uint32_t *>(stage.routes.contents());
+    std::fill_n(routes, stagedRows, ~0u);
+    for (const auto &job : batch->jobs)
+      std::ranges::copy(job.rows, routes + job.staged);
+    std::ranges::copy(hot, static_cast<MoeTileDescriptor *>(stage.tiles.contents()));
+    MoeHotControl control{};
+    control.replay.tiles = static_cast<uint32_t>(hot.size());
+    for (unsigned i = 0; i < 3; ++i) {
+      control.replay.gate_up_grid[i] = count->gate_up_grid[i];
+      control.replay.down_grid[i] = count->down_grid[i];
+    }
+    control.replay.gate_up_grid[1] = control.replay.down_grid[1] = control.replay.tiles;
+    control.merge_grid[1] = static_cast<uint32_t>(mergeGrid.y);
+    control.merge_grid[2] = 1;
+    *static_cast<MoeHotControl *>(stage.control.contents()) = control;
+  }, classified, metal::HostStepGpu::Idle, {}, [&] { gather(true); },
+             {scratch.tileDescriptors, scratch.tileCount, stage.routes, stage.tiles, stage.control},
+             kClassifyPickupSpin);
+  // Phase 2: evaluate beside the cold passes, which read the same gathered
+  // input, compute disjoint experts and bind nothing of the stage. The step
+  // converts an evaluation's rows into its staged rows and, once every group
+  // of the layer ran, publishes in the stage what succeeded: it takes those
+  // experts' tiles from the replay, leaves the other staged rows no grouped
+  // row, and gives the merge its grid. The buffer after the step is committed
+  // as it returns, so where the cold passes end last the merge queues behind
+  // them and the GPU waits for no host step. A step that is skipped or does
+  // not reach that end leaves what the classify step wrote: the GPU replays
+  // every hot tile. The lines of what was published follow the step, when the
+  // GPU need not wait for them.
   graph.host(
-      [batch, scratch, layer] {
+      [batch, scratch, stage, blocks] {
         auto input = static_cast<const uint16_t *>(scratch.groupedInput.contents());
+        auto staged = static_cast<uint16_t *>(stage.rows.contents());
         auto remaining = std::span(batch->jobs);
         EvaluationTimes layerTimes{};
         while (!remaining.empty()) {
@@ -620,7 +712,7 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
           bool success = false;
           EvaluationTimes times{};
           try {
-            success = group.program->evaluate(jobs, input, times);
+            success = group.program->evaluate(jobs, input, staged, times);
           } catch (const std::exception &e) {
             std::fprintf(stderr, "moe-ane evaluation: %s\n", e.what());
           }
@@ -636,52 +728,58 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
             group.stopped = true;
           for (auto &job : jobs)
             job.succeeded = success;
-          if (jobs.size() > 1)
-            std::fprintf(stderr, "moe-ane evaluation layer %u group %zu success %d\n", layer, jobs.size(), success);
         }
         if (probe.on) {
           const std::lock_guard hold(probe.mutex);
           probe.add(StepConvertIn, layerTimes);
         }
+        auto control = static_cast<MoeHotControl *>(stage.control.contents());
+        auto tiles = static_cast<MoeTileDescriptor *>(stage.tiles.contents());
+        auto routes = static_cast<uint32_t *>(stage.routes.contents());
+        uint32_t replayed = 0;
+        for (const auto &t : std::span(tiles, control->replay.tiles)) {
+          auto job = std::ranges::find_if(batch->jobs, [&](const Job &j) { return j.spec.expert == t.expert; });
+          if (job == batch->jobs.end() || !job->succeeded)
+            tiles[replayed++] = t;
+        }
+        bool published = false;
+        for (const auto &job : batch->jobs) {
+          if (job.succeeded && !job.rows.empty()) {
+            job.group->completed += job.rows.size();
+            published = true;
+          } else {
+            std::fill_n(routes + job.staged, job.rows.size(), ~0u);
+          }
+        }
+        control->replay.tiles = control->replay.gate_up_grid[1] = control->replay.down_grid[1] = replayed;
+        control->merge_grid[0] = published ? blocks : 0;
       },
-      evaluated, metal::HostStepGpu::Idle, {}, [&] { passes(MOE_TILES_RESIDENT); });
-  graph.host([batch, scratch, shape, layer] {
-    auto tiles = static_cast<MoeTileDescriptor *>(scratch.tileDescriptors.contents());
-    auto count = static_cast<MoeTileCount *>(scratch.tileCount.contents());
-    auto output = static_cast<uint16_t *>(scratch.expertOutput.contents());
-    uint32_t failed = count->resident;
-    for (uint32_t t = count->resident; t < count->tiles; ++t) {
-      auto job =
-          std::ranges::find_if(batch->jobs, [&](const Job &j) { return j.spec.expert == tiles[t].expert; });
-      if (job == batch->jobs.end() || !job->succeeded)
-        tiles[failed++] = tiles[t];
-    }
-    count->tiles = failed;
-    count->loaded_gate_up_grid[1] = count->loaded_down_grid[1] = failed - count->resident;
-    double copying = 0, printing = 0;
-    for (const auto &job : batch->jobs) {
-      if (job.rows.empty())
-        continue;
-      const double begun = stamp();
-      if (job.succeeded) {
-        job.group->completed += job.rows.size();
-        for (size_t r = 0; r < job.rows.size(); ++r)
-          std::copy_n(job.output.data() + r * shape.hiddenSize, shape.hiddenSize,
-                      output + size_t(job.rows[r]) * shape.hiddenSize);
-      }
-      const double copied = stamp();
-      std::fprintf(stderr, "moe-ane layer %u expert %u rows %zu capacity %u device %s\n", layer,
-                   job.spec.expert, job.rows.size(), job.spec.rows,
-                   job.succeeded ? "ANE" : "GPU-fallback");
-      copying += copied - begun;
-      printing += stamp() - copied;
-    }
-    if (probe.on) {
-      const std::lock_guard hold(probe.mutex);
-      probe.add(MergeCopy, copying);
-      probe.add(MergePrint, printing);
-    }
-  }, merged);
-  passes(MOE_TILES_LOADED);
+      evaluated, metal::HostStepGpu::Idle,
+      [batch, layer] {
+        for (auto remaining = std::span<const Job>(batch->jobs); !remaining.empty();) {
+          const auto jobs = remaining.first(remaining.front().group->specs.size());
+          remaining = remaining.subspan(jobs.size());
+          if (jobs.size() > 1 && !std::ranges::all_of(jobs, [](const Job &job) { return job.rows.empty(); }))
+            std::fprintf(stderr, "moe-ane evaluation layer %u group %zu success %d\n", layer, jobs.size(),
+                         jobs.front().succeeded);
+        }
+        for (const auto &job : batch->jobs)
+          if (!job.rows.empty())
+            std::fprintf(stderr, "moe-ane layer %u expert %u rows %zu capacity %u device %s\n", layer,
+                         job.spec.expert, job.rows.size(), job.spec.rows, job.succeeded ? "ANE" : "GPU-fallback");
+      },
+      [&] { passes(MOE_TILES_RESIDENT, buffers); }, {stage.rows, stage.routes, stage.tiles, stage.control});
+  // Phase 3, on the GPU: the published rows into the expert output, then the
+  // passes over the tiles left to replay, on the stage's list and count.
+  graph.add("moe_merge_rows", {stage.rows, stage.routes, scratch.expertOutput},
+            MoeMergeRowsParams{shape.hiddenSize, stagedRows, block}, mergeGrid,
+            metal::IndirectGrid{stage.control, offsetof(MoeHotControl, merge_grid)},
+            {metal::CommandGraph::kDefaultThreads, 1, 1});
+  if (probe.split)
+    graph.split();
+  MoeBuffers replay = buffers;
+  replay.scratch.tileDescriptors = stage.tiles;
+  replay.scratch.tileCount = stage.control;
+  passes(MOE_TILES_ALL, replay);
 }
 } // namespace splash::ops
