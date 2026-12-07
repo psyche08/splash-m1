@@ -20,10 +20,16 @@ struct HotExpertSpec {
   uint32_t layer, expert, rows;
 };
 std::string selection;
+constexpr std::string_view groupedPrefix = "group3/";
 std::vector<HotExpertSpec> parse(std::string_view text) {
   std::vector<HotExpertSpec> specs;
   if (text.empty() || text == "trace")
     return specs;
+  if (text.starts_with(groupedPrefix)) {
+    text.remove_prefix(groupedPrefix.size());
+    if (text.empty())
+      throw std::invalid_argument("group3/ requires expert entries");
+  }
   while (!text.empty()) {
     HotExpertSpec s{};
     for (uint32_t *field : {&s.layer, &s.expert, &s.rows}) {
@@ -83,21 +89,32 @@ std::vector<_Float16> unpack(const QuantizedSegment &s, uint32_t expert, uint32_
   return result;
 }
 
-// One static SwiGLU graph per resident expert. Channels in NCHW, tokens on
-// the innermost axis. Independent 1x1 convolutions never mix padded rows.
+struct ExpertGroup;
+struct Job {
+  ExpertGroup *group;
+  HotExpertSpec spec;
+  std::vector<uint32_t> rows;
+  std::vector<uint16_t> output;
+  bool succeeded = false;
+};
+
+// One channel group per expert and one token per spatial element. The
+// grouped convolutions have independent weights and do not mix expert rows.
 class ExpertProgram {
 public:
-  ExpertProgram(metal::MetalBackend &backend, const BlockMoeWeights &w, MoeShape s, HotExpertSpec spec)
-      : rows_(spec.rows), hidden_(s.hiddenSize),
-        input_(ane::Surface::create(backend, hidden_, rows_, ane::Surface::Element::Float16)),
-        output_(ane::Surface::create(backend, hidden_, rows_, ane::Surface::Element::Float16)),
+  ExpertProgram(metal::MetalBackend &backend, const BlockMoeWeights &w, MoeShape s, std::span<const HotExpertSpec> specs)
+      : rows_(specs.front().rows), hidden_(s.hiddenSize), channels_(hidden_ * specs.size()),
+        input_(ane::Surface::create(backend, channels_, rows_, ane::Surface::Element::Float16)),
+        output_(ane::Surface::create(backend, channels_, rows_, ane::Surface::Element::Float16)),
         event_(backend.newSharedEvent()) {
+    const uint32_t groups = static_cast<uint32_t>(specs.size());
     const uint32_t mid = s.expertIntermediateSize;
     const float *scales = static_cast<const float *>(w.expertScales.contents());
     const auto slots = static_cast<const uint32_t *>(w.slotTable.contents());
     if (s.gateSoftcap || s.upSoftcap)
       throw std::runtime_error("requires unbounded SwiGLU");
-    if (!scales || !slots || w.stream || w.slots != s.experts || slots[spec.expert] != spec.expert)
+    if (!scales || !slots || w.stream || w.slots != s.experts ||
+        std::ranges::any_of(specs, [&](const auto &spec) { return slots[spec.expert] != spec.expert; }))
       throw std::runtime_error("requires resident experts in checkpoint order");
     std::vector<uint8_t> blob(64, 0);
     blob[0] = 3;
@@ -110,24 +127,29 @@ public:
     auto dims = [](uint32_t a, uint32_t b, uint32_t c) {
       return "tensor<int32, [4]>([1, " + std::to_string(a) + ", " + std::to_string(b) + ", " + std::to_string(c) + "])";
     };
-    const auto h = tensor(1, hidden_, 1, rows_), i = tensor(1, mid, 1, rows_), flat = tensor(1, 1, hidden_, rows_);
-    mil << "program(1.3)\n{\nfunc expert<ios18>(" << input_.bufferType(hidden_, rows_) << " x) {\n"
+    const auto h = tensor(1, channels_, 1, rows_), i = tensor(1, groups * mid, 1, rows_), flat = tensor(1, 1, channels_, rows_);
+    mil << "program(1.3)\n{\nfunc expert<ios18>(" << input_.bufferType(channels_, rows_) << " x) {\n"
         << flat << " xt = tensor_buffer_to_tensor<ios17>(input = x);\n"
-        << h << " x4 = reshape(x = xt, shape = " << dims(hidden_, 1, rows_) << ");\n";
+        << h << " x4 = reshape(x = xt, shape = " << dims(channels_, 1, rows_) << ");\n";
     auto conv = [&](std::string name, std::string src, const QuantizedSegment &seg, uint32_t out, unsigned projection) {
       const size_t offset = (blob.size() + 63) & ~size_t(63);
       blob.resize(offset);
-      const auto record =
-          ane::constantBlob(unpack(seg, spec.expert, out, scales[projection * s.experts + spec.expert]));
+      std::vector<_Float16> weights;
+      weights.reserve(size_t(groups) * out * seg.inputSize);
+      for (const auto &spec : specs) {
+        const auto expert = unpack(seg, spec.expert, out, scales[projection * s.experts + spec.expert]);
+        weights.insert(weights.end(), expert.begin(), expert.end());
+      }
+      const auto record = ane::constantBlob(weights);
       const size_t start = blob.size();
       blob.insert(blob.end(), record.begin() + ane::kConstantOffset, record.end());
       const uint64_t data = start + 64;
       std::memcpy(blob.data() + start + 16, &data, sizeof(data));
-      const auto wt = tensor(out, seg.inputSize, 1, 1);
+      const auto wt = tensor(groups * out, seg.inputSize, 1, 1);
       mil << wt << " w" << name << " = const()[name = string(\"w" << name << "\"), val = " << wt
           << "(BLOBFILE(path = string(\"@model_path/weights.bin\"), offset = uint64(" << start << ")))];\n"
-          << tensor(1, out, 1, rows_) << " " << name << " = conv(dilations = tensor<int32, [2]>([1,1]), "
-          << "groups = int32(1), pad = tensor<int32, [4]>([0,0,0,0]), pad_type = string(\"valid\"), "
+          << tensor(1, groups * out, 1, rows_) << " " << name << " = conv(dilations = tensor<int32, [2]>([1,1]), "
+          << "groups = int32(" << groups << "), pad = tensor<int32, [4]>([0,0,0,0]), pad_type = string(\"valid\"), "
           << "strides = tensor<int32, [2]>([1,1]), weight = w" << name << ", x = " << src << ");\n";
     };
     conv("g", "x4", w.gate.routed, mid, 0);
@@ -136,23 +158,26 @@ public:
         << i << " silu = mul(x = g, y = sig);\n"
         << i << " gu = mul(x = silu, y = u);\n";
     conv("d", "gu", w.down.routed, hidden_, 2);
-    mil << flat << " y = reshape(x = d, shape = " << dims(1, hidden_, rows_) << ");\n"
-        << output_.bufferType(hidden_, rows_) << " out = tensor_to_tensor_buffer<ios17>(input = y, "
+    mil << flat << " y = reshape(x = d, shape = " << dims(1, channels_, rows_) << ");\n"
+        << output_.bufferType(channels_, rows_) << " out = tensor_to_tensor_buffer<ios17>(input = y, "
         << "interleave_factors = tensor<uint8, [4]>([1,1,1,1]), strides = tensor<int64, [4]>("
-        << output_.strides(hidden_) << "));\n} -> (out);\n}\n";
+        << output_.strides(channels_) << "));\n} -> (out);\n}\n";
     program_ = std::make_unique<ane::Program>(mil.str(), blob,
                                               ane::Program::Limits{std::chrono::seconds(60), [] { return false; }});
     binding_.emplace(program_->bind(program_->procedure("expert"), std::span(&input_, 1), output_));
   }
 
-  bool evaluate(std::span<const uint32_t> rows, const uint16_t *input, std::vector<uint16_t> &result) {
+  bool evaluate(std::span<Job> jobs, const uint16_t *input) {
     auto x = static_cast<_Float16 *>(input_.buffer.contents());
     const size_t stride = input_.strideBytes / sizeof(*x);
-    for (uint32_t col = 0; col < hidden_; ++col) {
-      auto dst = x + col * stride;
-      for (size_t r = 0; r < rows.size(); ++r)
-        dst[r] = _Float16(fromBf16(input[size_t(rows[r]) * hidden_ + col]));
-      std::fill(dst + rows.size(), dst + rows_, _Float16(0));
+    for (size_t g = 0; g < jobs.size(); ++g) {
+      const auto &rows = jobs[g].rows;
+      for (uint32_t col = 0; col < hidden_; ++col) {
+        auto dst = x + (g * hidden_ + col) * stride;
+        for (size_t r = 0; r < rows.size(); ++r)
+          dst[r] = _Float16(fromBf16(input[size_t(rows[r]) * hidden_ + col]));
+        std::fill(dst + rows.size(), dst + rows_, _Float16(0));
+      }
     }
     auto done = std::make_shared<std::promise<bool>>();
     auto future = done->get_future();
@@ -162,19 +187,22 @@ public:
     if (future.wait_for(std::chrono::seconds(5)) != std::future_status::ready || !future.get())
       return false;
     auto y = static_cast<const _Float16 *>(output_.buffer.contents());
-    result.resize(rows.size() * hidden_);
-    for (size_t r = 0; r < rows.size(); ++r)
-      for (uint32_t col = 0; col < hidden_; ++col) {
-        const float value = y[col * (output_.strideBytes / 2) + r];
-        if (!std::isfinite(value))
-          return false;
-        result[r * hidden_ + col] = toBf16(value);
-      }
+    for (size_t g = 0; g < jobs.size(); ++g) {
+      auto &job = jobs[g];
+      job.output.resize(job.rows.size() * hidden_);
+      for (size_t r = 0; r < job.rows.size(); ++r)
+        for (uint32_t col = 0; col < hidden_; ++col) {
+          const float value = y[(g * hidden_ + col) * (output_.strideBytes / 2) + r];
+          if (!std::isfinite(value))
+            return false;
+          job.output[r * hidden_ + col] = toBf16(value);
+        }
+    }
     return true;
   }
 
 private:
-  uint32_t rows_, hidden_;
+  uint32_t rows_, hidden_, channels_;
   ane::Surface input_, output_;
   metal::SharedEvent event_;
   uint64_t serial_ = 0;
@@ -182,17 +210,11 @@ private:
   std::optional<ane::Program::Binding> binding_;
 };
 
-struct Resident {
-  HotExpertSpec spec;
+struct ExpertGroup {
+  std::vector<HotExpertSpec> specs;
   std::unique_ptr<ExpertProgram> program;
   bool stopped = false;
-  uint64_t completed = 0;
-};
-struct Job {
-  Resident *resident;
-  std::vector<uint32_t> rows;
-  std::vector<uint16_t> output;
-  bool succeeded = false;
+  uint64_t completed = 0, evaluations = 0;
 };
 struct Batch {
   std::vector<Job> jobs;
@@ -200,7 +222,7 @@ struct Batch {
 } // namespace
 struct HotExperts::Impl {
   metal::MetalBackend &backend;
-  std::map<uint32_t, std::vector<Resident>> layers;
+  std::map<uint32_t, std::vector<ExpertGroup>> layers;
   bool trace;
 };
 
@@ -216,10 +238,18 @@ std::unique_ptr<HotExperts> HotExperts::create(metal::MetalBackend &backend, uin
   if (selection.empty())
     return {};
   auto state = std::make_unique<Impl>(Impl{backend, {}, selection == "trace"});
+  const size_t width = selection.starts_with(groupedPrefix) ? 3 : 1;
   for (auto spec : parse(selection)) {
     if (spec.layer >= layers || spec.expert >= experts)
       throw std::invalid_argument("hot expert outside target dimensions");
-    state->layers[spec.layer].push_back(Resident{spec, {}, false});
+    auto &groups = state->layers[spec.layer];
+    auto group = std::ranges::find_if(groups, [&](const ExpertGroup &g) {
+      return g.specs.size() < width && g.specs.front().rows == spec.rows;
+    });
+    if (group == groups.end())
+      groups.emplace_back().specs.push_back(spec);
+    else
+      group->specs.push_back(spec);
   }
   return std::unique_ptr<HotExperts>(new HotExperts(std::move(state)));
 }
@@ -228,6 +258,13 @@ uint64_t HotExperts::completedRows() const {
   for (const auto &[layer, residents] : impl_->layers)
     for (const auto &expert : residents)
       total += expert.completed;
+  return total;
+}
+uint64_t HotExperts::completedEvaluations() const {
+  uint64_t total = 0;
+  for (const auto &[layer, groups] : impl_->layers)
+    for (const auto &group : groups)
+      total += group.evaluations;
   return total;
 }
 bool HotExperts::takes(uint32_t layer) const { return impl_->trace || impl_->layers.contains(layer); }
@@ -254,21 +291,23 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
     passes(MOE_TILES_ALL);
     return;
   }
-  auto &experts = impl_->layers.at(layer);
-  for (auto &e : experts) {
-    if (plan.rows() < e.spec.rows / 2 || e.stopped || e.program)
-      continue;
-    try {
-      e.program = std::make_unique<ExpertProgram>(impl_->backend, weights, shape, e.spec);
-    } catch (const std::exception &error) {
-      e.stopped = true;
-      std::fprintf(stderr, "moe-ane layer %u expert %u: %s; using GPU\n", layer, e.spec.expert, error.what());
-    }
-  }
   auto batch = std::make_shared<Batch>();
-  for (auto &e : experts)
-    if (plan.rows() >= e.spec.rows / 2 && e.program && !e.stopped)
-      batch->jobs.push_back(Job{&e, {}, {}, false});
+  for (auto &group : impl_->layers.at(layer)) {
+    if (plan.rows() < group.specs.front().rows / 2 || group.stopped)
+      continue;
+    if (!group.program) {
+      try {
+        group.program = std::make_unique<ExpertProgram>(impl_->backend, weights, shape, group.specs);
+      } catch (const std::exception &error) {
+        group.stopped = true;
+        std::fprintf(stderr, "moe-ane layer %u group starting at expert %u: %s; using GPU\n", layer,
+                     group.specs.front().expert, error.what());
+        continue;
+      }
+    }
+    for (const auto &spec : group.specs)
+      batch->jobs.push_back(Job{&group, spec, {}, {}, false});
+  }
   if (batch->jobs.empty()) {
     passes(MOE_TILES_ALL);
     return;
@@ -286,22 +325,22 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
       job.succeeded = false;
       size_t available = 0;
       for (const auto &t : std::span(tiles, count->tiles))
-        if (t.expert == job.resident->spec.expert)
+        if (t.expert == job.spec.expert)
           available += t.rows;
-      if (job.resident->stopped || available < job.resident->spec.rows / 2)
+      if (job.group->stopped || available < job.spec.rows / 2)
         continue;
       for (const auto &t : std::span(tiles, count->tiles)) {
-        if (t.expert != job.resident->spec.expert || job.rows.size() + t.rows > job.resident->spec.rows)
+        if (t.expert != job.spec.expert || job.rows.size() + t.rows > job.spec.rows)
           continue;
         for (uint32_t r = 0; r < t.rows; ++r)
           job.rows.push_back(t.first_row + r);
       }
-      if (job.rows.size() < job.resident->spec.rows / 2)
+      if (job.rows.size() < job.spec.rows / 2)
         job.rows.clear();
     }
     for (const auto &t : std::span(tiles, count->tiles)) {
       const bool picked = std::ranges::any_of(batch->jobs, [&](const Job &j) {
-        return j.resident->spec.expert == t.expert && std::ranges::find(j.rows, t.first_row) != j.rows.end();
+        return j.spec.expert == t.expert && std::ranges::find(j.rows, t.first_row) != j.rows.end();
       });
       (picked ? hot : cold).push_back(t);
     }
@@ -318,18 +357,29 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
   // Write to host-owned rows while Metal reads the same gathered input and
   // computes disjoint experts. Publish only after both branches have joined.
   graph.host(
-      [batch, scratch] {
+      [batch, scratch, layer] {
         auto input = static_cast<const uint16_t *>(scratch.groupedInput.contents());
-        for (auto &job : batch->jobs) {
-          if (job.rows.empty())
+        auto remaining = std::span(batch->jobs);
+        while (!remaining.empty()) {
+          auto &group = *remaining.front().group;
+          auto jobs = remaining.first(group.specs.size());
+          remaining = remaining.subspan(jobs.size());
+          if (std::ranges::all_of(jobs, [](const Job &job) { return job.rows.empty(); }))
             continue;
+          bool success = false;
           try {
-            job.succeeded = job.resident->program->evaluate(job.rows, input, job.output);
+            success = group.program->evaluate(jobs, input);
           } catch (const std::exception &e) {
             std::fprintf(stderr, "moe-ane evaluation: %s\n", e.what());
           }
-          if (!job.succeeded)
-            job.resident->stopped = true;
+          if (success)
+            ++group.evaluations;
+          else
+            group.stopped = true;
+          for (auto &job : jobs)
+            job.succeeded = success;
+          if (jobs.size() > 1)
+            std::fprintf(stderr, "moe-ane evaluation layer %u group %zu success %d\n", layer, jobs.size(), success);
         }
       },
       {}, metal::HostStepGpu::Idle, {}, [&] { passes(MOE_TILES_RESIDENT); });
@@ -340,7 +390,7 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
     uint32_t failed = count->resident;
     for (uint32_t t = count->resident; t < count->tiles; ++t) {
       auto job =
-          std::ranges::find_if(batch->jobs, [&](const Job &j) { return j.resident->spec.expert == tiles[t].expert; });
+          std::ranges::find_if(batch->jobs, [&](const Job &j) { return j.spec.expert == tiles[t].expert; });
       if (job == batch->jobs.end() || !job->succeeded)
         tiles[failed++] = tiles[t];
     }
@@ -350,13 +400,13 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
       if (job.rows.empty())
         continue;
       if (job.succeeded) {
-        job.resident->completed += job.rows.size();
+        job.group->completed += job.rows.size();
         for (size_t r = 0; r < job.rows.size(); ++r)
           std::copy_n(job.output.data() + r * shape.hiddenSize, shape.hiddenSize,
                       output + size_t(job.rows[r]) * shape.hiddenSize);
       }
       std::fprintf(stderr, "moe-ane layer %u expert %u rows %zu capacity %u device %s\n", layer,
-                   job.resident->spec.expert, job.rows.size(), job.resident->spec.rows,
+                   job.spec.expert, job.rows.size(), job.spec.rows,
                    job.succeeded ? "ANE" : "GPU-fallback");
     }
   });

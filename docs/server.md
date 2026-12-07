@@ -1334,7 +1334,7 @@ splash serve --model OWNER/MODEL --expert-memory off --activations bf16 --moe-an
 
 Substitute the profile printed by the tool for the example. Each entry gives a
 zero-based layer, a routed expert ID and a static capacity of 32, 64 or 128
-token rows. The budget is a model-wide count of resident programs. The planner
+token rows. The budget is a model-wide count of selected experts. The planner
 scores useful expert rows against padding. The server runs at most one
 batch per selected expert per prefill chunk, starting at half capacity.
 Metal processes all other routes, including overflow, and merges the results
@@ -1343,9 +1343,16 @@ and its pending rows replay on Metal. The server logs the layer, expert,
 row count and device for each attempted batch.
 
 This experiment adapts the static capacity and offline profiling ideas from
-[NpuMoE](https://arxiv.org/abs/2604.18788). Each expert has its own FP16 ANE
-program. Experts on the ANE run sequentially while Metal computes the
-remaining experts. Decode uses the existing engine path. Measure uncached
+[NpuMoE](https://arxiv.org/abs/2604.18788). By default each selected expert runs in a separate FP16 ANE program.
+Prefix the profile with `group3/` to pack up to three experts of the same layer
+and capacity into one program. For example, `--moe-ane-experts
+'group3/0:9:128,0:18:128,0:22:128'` uses one evaluation for the three experts
+in layer 0. Each expert occupies its own channels in grouped gate, up and down
+convolutions. Unused channels and token rows are zero-padded. A group with no
+eligible rows skips evaluation. An evaluation failure sends all its pending
+rows to Metal. The group evaluation log counts hardware calls and the
+per-expert log counts routed rows. Metal computes the remaining experts in
+parallel. Decode uses the existing engine path. Measure uncached
 prefill throughput against the same command with the option omitted.
 
 ## Model storage

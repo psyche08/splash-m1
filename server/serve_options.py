@@ -1118,8 +1118,8 @@ SERVE_OPTIONS = (
     ServeOption(
         "--moe-ane-experts",
         "requests",
-        dict(default=None, metavar="trace|L:E:C,...",
-             help="experimental resident Qwen4 MoE prefill: trace route counts or set layer:expert:capacity triples"),
+        dict(default=None, metavar="trace|[group3/]L:E:C,...",
+             help="experimental resident Qwen4 MoE prefill: trace route counts or set layer:expert:capacity triples; group3/ fuses up to three experts per call"),
         engine=EngineArgument("--moe-ane-experts"),
     ),
     ServeOption(

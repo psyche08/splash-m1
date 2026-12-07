@@ -7,7 +7,8 @@
 namespace splash::ops {
 
 // The serving process selects its profile once, before creating a target.
-// "trace" observes route counts only. Otherwise entries are layer:expert:rows.
+// "trace" observes route counts only. A group3/ prefix packs same-capacity
+// entries of one layer together. Each entry is layer:expert:rows.
 class HotExperts final {
 public:
   static void configure(std::string profile);
@@ -15,6 +16,7 @@ public:
   static std::unique_ptr<HotExperts> create(metal::MetalBackend &backend, uint32_t layers, uint32_t experts);
   ~HotExperts();
   uint64_t completedRows() const;
+  uint64_t completedEvaluations() const;
   bool takes(uint32_t layer) const;
   // Immediately after the gather: partition whole tiles, preserving first_row,
   // run the cold passes beside the ANE, and replay failed hot tiles on Metal.
