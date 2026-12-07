@@ -457,16 +457,32 @@ kernel void moe_gather_routes(device const bfloat *input [[buffer(0)]],
 
 // The expert outputs a hot layer's evaluate step staged (ops::HotExperts):
 // staged row s into the grouped row grouped_rows[s] names, none where that is
-// ~0u, on the grid the step wrote as it published them (MoeHotControl), ahead
-// of the replay passes, which write no row it does. Threadgroup (block, part)
-// copies the part's 256 columns of the block's rows as moe_gather_routes
-// copies a block's.
+// ~0u, ahead of the replay passes, which write no row it does, where the
+// control is the layer's own, by its serial, and holds published rows
+// (MoeHotControl). A control of another serial is one the layer's classify
+// step did not write, with the routes and the tiles of the step that did: the
+// kernel then moves no row, and its first thread leaves the replay passes
+// after it, whose grids are read as each starts, nothing to dispatch. It
+// writes no word of the control that a thread of it reads. Threadgroup
+// (block, part) copies the part's 256 columns of the block's rows as
+// moe_gather_routes copies a block's.
 kernel void moe_merge_rows(device const bfloat *staged [[buffer(0)]],
                            device const uint *grouped_rows [[buffer(1)]],
                            device bfloat *expert_output [[buffer(2)]],
-                           constant MoeMergeRowsParams &params [[buffer(3)]],
+                           device MoeHotControl *control [[buffer(3)]],
+                           constant MoeMergeRowsParams &params [[buffer(4)]],
                            uint2 group [[threadgroup_position_in_grid]],
                            uint thread_index [[thread_index_in_threadgroup]]) {
+  if (control->serial != params.serial) {
+    if (group.x == 0 && group.y == 0 && thread_index == 0) {
+      control->replay.tiles = 0;
+      control->replay.gate_up_grid[1] = 0;
+      control->replay.down_grid[1] = 0;
+    }
+    return;
+  }
+  if (!control->published)
+    return;
   const uint first_row = group.x * params.block_rows;
   const uint end_row = min(first_row + params.block_rows, params.rows);
   const uint column = group.y * 256 + (thread_index % 32) * 8;

@@ -226,28 +226,38 @@ static_assert(sizeof(MoeGatherRoutesParams) == 16,
 
 // What a hot layer's host steps (ops::HotExperts) leave the buffer after its
 // cold passes, in memory no pass beside a step binds: the count and the grids
-// of the replay passes, MOE_TILES_ALL over a list of the hot tiles to replay,
-// and the grid of moe_merge_rows, x 0 while no staged row is published. The
-// classify step leaves every hot tile to replay and none published; the
-// evaluate step alone takes tiles from the replay and publishes their rows.
+// of the replay passes, MOE_TILES_ALL over a list of the hot tiles to replay;
+// the serial of the layer's step, which no other step has; and whether staged
+// rows are published. The classify step writes all of it: every hot tile to
+// replay, its serial and nothing published; the evaluate step alone takes
+// tiles from the replay and publishes their rows. moe_merge_rows, the first
+// dispatch of that buffer, knows a control another step left by its serial,
+// which only a classify step that ran to its end makes the layer's: it then
+// moves no row and leaves the replay passes nothing to dispatch (tiles and
+// the grids' y at 0), the only words of the control the GPU writes.
 struct MoeHotControl {
   struct MoeTileCount replay;
-  uint32_t merge_grid[3];
+  uint64_t serial;
+  uint32_t published;
+  uint32_t reserved;
 };
 
-static_assert(sizeof(MoeHotControl) == 92,
-              "the MoE hot control is 92 bytes on both sides");
+static_assert(sizeof(MoeHotControl) == 96,
+              "the MoE hot control is 96 bytes on both sides");
 
 // moe_merge_rows: the expert outputs a hot layer's evaluate step staged, its
-// `rows` staged rows in blocks of block_rows, a multiple of 8.
+// `rows` staged rows in blocks of block_rows, a multiple of 8, and the serial
+// of the layer's step (MoeHotControl).
 struct MoeMergeRowsParams {
   uint32_t hidden_size;
   uint32_t rows;
   uint32_t block_rows;
+  uint32_t reserved;
+  uint64_t serial;
 };
 
-static_assert(sizeof(MoeMergeRowsParams) == 12,
-              "MoE row merge parameters are 12 bytes on both sides");
+static_assert(sizeof(MoeMergeRowsParams) == 24,
+              "MoE row merge parameters are 24 bytes on both sides");
 
 // The routed experts of a MoE block sit in slots, which chunks hold: the
 // floor chunk, chunk 0, holds the first floor_slots slots, a store size's

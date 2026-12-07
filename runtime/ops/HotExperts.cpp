@@ -436,8 +436,8 @@ struct Batch {
 // control (MoeHotControl). A scratch's layers share them as they share the
 // scratch: one's buffer after the cold passes ended by the next one's
 // classify step. A layer whose classify step does not run to its end finds
-// the stage as the layer before it left it (HotExperts::add, the known
-// limitation).
+// the stage as the layer before it left it, which the control's serial tells
+// its merge (HotExperts::add).
 struct Stage {
   metal::MetalBuffer rows, routes, tiles, control;
 };
@@ -454,6 +454,11 @@ struct HotExperts::Impl {
   // target is destroyed.
   uint32_t stagedRows;
   std::map<const void *, Stage> stages;
+  // The serial of the hot layer's step added last (MoeHotControl): a step of
+  // a graph draws the next, so no two steps of the target's graphs share
+  // one, and none has 0, a stage's before a step wrote it. The stages are
+  // the target's own, so its serials are all a stage ever holds.
+  uint64_t serial = 0;
 };
 
 void HotExperts::configure(std::string profile) {
@@ -610,8 +615,7 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
             allocate(sizeof(MoeHotControl), "moe-hot-control")};
   }
   const Stage stage = made;
-  // The merge's blocks, of a tile's rows as the gather's, and its grid once
-  // rows are published.
+  // The merge's blocks, of a tile's rows as the gather's, and its grid.
   const uint32_t block = plan.tileRows(), blocks = (stagedRows + block - 1) / block;
   const metal::DispatchSize mergeGrid{blocks, shape.hiddenSize / 256, 1};
   // The timing probes' round trips of the layer's two steps, which the
@@ -638,27 +642,45 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
   // (kClassifyPickupSpin); the evaluate step follows the gather within the
   // runner's own spin and asks for none.
   //
-  // Known limitation: a classify step that does not run to its end rewrites
-  // nothing of the stage. That happens only in a command that is failing: the
-  // buffer before the step failed, the step threw, or an earlier step halted
-  // the command. The evaluate step is then skipped as well, and the buffers
-  // beside the two steps and after them are committed all the same
-  // (metal::EventStep). The cold passes compute every tile of the layer, by the
-  // count as the grouping wrote it. The buffer after them then acts on the
-  // stage as the hot layer before this one on the scratch left it, in this
-  // command or an earlier one: moe_merge_rows copies that layer's published
-  // rows over this layer's expert output, and the replay passes run that
-  // layer's leftover tiles on this layer's rows. Rows of this layer, and of
-  // every later hot layer of the command, are then finite but wrong. Nothing
-  // consumes them: the command fails and its backend is marked unhealthy, and
-  // the stale routes and tiles name rows of the same scratch. A stage no layer
-  // wrote yet is zero and dispatches nothing. Should a failed command's rows
-  // have to stay right, there are two remedies: a dispatch after the replay
-  // passes that disarms the stage on the GPU (merge_grid[0] and the replay
-  // grids' y to zero), or a serial of its layer in MoeHotControl that
-  // moe_merge_rows compares with a constant of its own, which stops the merge
-  // but not the replay passes.
-  graph.host([batch, scratch, stage, maxTiles, stagedRows, mergeGrid] {
+  // A classify step that does not run to its end rewrites nothing of the
+  // stage. That happens only in a command that is failing: the buffer before
+  // the step failed, the step threw, an earlier step halted the command, or
+  // the runner is stopping. The evaluate step is then skipped as well, and
+  // the buffers beside the two steps and after them are committed all the
+  // same (metal::EventStep). The cold passes compute every tile of the layer,
+  // by the count as the grouping wrote it, and the buffer after them finds
+  // the stage as the hot layer before this one on the scratch left it, in
+  // this command or an earlier one: that layer's published rows and routes,
+  // and its tiles left to replay. The control's serial tells the two apart.
+  // The step draws one that no other step of the target's graphs has, its
+  // classify step writes it with the rest of the control, and
+  // moe_merge_rows, which heads that buffer on a grid of its own, compares
+  // the control's with the one in its parameters: on another step's it moves
+  // no row and zeroes the replay's count and its grids' y, so that the
+  // replay passes dispatch nothing. The layer's expert output is then what
+  // the cold passes wrote, every tile's: a whole GPU pass, as a layer of a
+  // failing command was before the GPU merged. The same holds for each later
+  // hot layer of that command, none of whose classify steps runs.
+  //
+  // That zeroing is the GPU's only write of memory the host steps write, and
+  // nothing but a failing command makes it. It is ordered against them as
+  // the merge's reads are. The merge's buffer is committed once the layer's
+  // evaluate step returned or was skipped, its classify step before it, on
+  // the runner's one thread (metal::HostSteps::commitAfter): neither runs
+  // beside or after it. The next step that writes the stage, the classify
+  // step of the next hot layer on the scratch, runs at the signal that ends
+  // the buffer before it, this one or one committed after it on the same
+  // queue, and in the failing command not at all; a later command takes the
+  // backend only once this one completed, and an unhealthy backend takes
+  // none. No dispatch beside a step binds the stage, which the steps' write
+  // lists have the backend check. And the merge never disarms a stage its
+  // own layer's classify step wrote: that step's last write is the control
+  // with the serial, and nothing else writes the serial. A graph's serials
+  // are its own for one run: a graph submitted again would find, where a
+  // classify step of it did not run, the stage its run before left under
+  // the same serial. No caller submits a graph twice.
+  const uint64_t serial = ++impl_->serial;
+  graph.host([batch, scratch, stage, maxTiles, stagedRows, serial] {
     auto tiles = static_cast<MoeTileDescriptor *>(scratch.tileDescriptors.contents());
     auto count = static_cast<MoeTileCount *>(scratch.tileCount.contents());
     if (count->tiles > maxTiles)
@@ -709,8 +731,7 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
       control.replay.down_grid[i] = count->down_grid[i];
     }
     control.replay.gate_up_grid[1] = control.replay.down_grid[1] = control.replay.tiles;
-    control.merge_grid[1] = static_cast<uint32_t>(mergeGrid.y);
-    control.merge_grid[2] = 1;
+    control.serial = serial;
     *static_cast<MoeHotControl *>(stage.control.contents()) = control;
   }, classified, metal::HostStepGpu::Idle, {}, [&] { gather(true); },
              {scratch.tileDescriptors, scratch.tileCount, stage.routes, stage.tiles, stage.control},
@@ -720,15 +741,17 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
   // converts an evaluation's rows into its staged rows and, once every group
   // of the layer ran, publishes in the stage what succeeded: it takes those
   // experts' tiles from the replay, leaves the other staged rows no grouped
-  // row, and gives the merge its grid. The buffer after the step is committed
-  // as it returns, so where the cold passes end last the merge queues behind
-  // them and the GPU waits for no host step. An evaluate step that is skipped
-  // or does not reach that end, after a classify step that ran to its own,
-  // leaves what the classify step wrote: the GPU replays every hot tile. Of a
-  // classify step that did not, the limitation above holds. The lines of what
-  // was published follow the step, when the GPU need not wait for them.
+  // row, and tells the merge that rows are published. The buffer after the
+  // step is committed as it returns, so where the cold passes end last the
+  // merge queues behind them and the GPU waits for no host step. An evaluate
+  // step that is skipped or does not reach that end, after a classify step
+  // that ran to its own, leaves what the classify step wrote: nothing
+  // published, and the GPU replays every hot tile. After a classify step that
+  // did not, it is skipped, and the merge finds another step's serial
+  // (above). The lines of what was published follow the step, when the GPU
+  // need not wait for them.
   graph.host(
-      [batch, scratch, stage, blocks] {
+      [batch, scratch, stage] {
         auto input = static_cast<const uint16_t *>(scratch.groupedInput.contents());
         auto staged = static_cast<uint16_t *>(stage.rows.contents());
         auto remaining = std::span(batch->jobs);
@@ -782,7 +805,7 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
           }
         }
         control->replay.tiles = control->replay.gate_up_grid[1] = control->replay.down_grid[1] = replayed;
-        control->merge_grid[0] = published ? blocks : 0;
+        control->published = published;
       },
       evaluated, metal::HostStepGpu::Idle,
       [batch, layer] {
@@ -800,11 +823,12 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
       },
       [&] { passes(MOE_TILES_RESIDENT, buffers); }, {stage.rows, stage.routes, stage.tiles, stage.control});
   // Phase 3, on the GPU: the published rows into the expert output, then the
-  // passes over the tiles left to replay, on the stage's list and count.
-  graph.add("moe_merge_rows", {stage.rows, stage.routes, scratch.expertOutput},
-            MoeMergeRowsParams{shape.hiddenSize, stagedRows, block}, mergeGrid,
-            metal::IndirectGrid{stage.control, offsetof(MoeHotControl, merge_grid)},
-            {metal::CommandGraph::kDefaultThreads, 1, 1});
+  // passes over the tiles left to replay, on the stage's list and count. The
+  // merge runs on its whole grid whatever the stage holds, which it reads:
+  // its threads return where nothing is published, and disarm the replay
+  // where the stage is another step's (above).
+  graph.add("moe_merge_rows", {stage.rows, stage.routes, scratch.expertOutput, stage.control},
+            MoeMergeRowsParams{shape.hiddenSize, stagedRows, block, 0, serial}, mergeGrid);
   if (probe.split)
     graph.split();
   MoeBuffers replay = buffers;

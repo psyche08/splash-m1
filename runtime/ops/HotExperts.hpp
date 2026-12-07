@@ -37,9 +37,13 @@ public:
   // the buffers it is given: the step's, or the step's with the tiles to
   // replay and their count in their place. A layer left to the GPU gathers
   // over the tiles ahead of its passes. Where the ANE's host step is skipped
-  // or throws after the partition's step ran, the GPU replays every hot tile;
-  // where the partition's own step does not run to its end, in a command that
-  // fails, the layer's rows are wrong (HotExperts.cpp, the known limitation).
+  // or throws after the partition's step ran, the GPU replays every hot tile.
+  // Where the partition's own step does not run to its end, in a command that
+  // fails, the passes beside the ANE's step ran every tile, and the merge,
+  // which knows by a serial that the layer's step did not write what it is
+  // handed, moves no row and leaves the replay none: the layer's expert
+  // outputs are the GPU's own, whatever the hot layer before it left
+  // (HotExperts.cpp).
   // The backend's runner spins for the partition's host step through the
   // GPU's work from one hot layer to the next: a core is busy while a command
   // with hot layers runs. The spin assumes a free performance core. On a

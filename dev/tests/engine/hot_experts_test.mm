@@ -1,12 +1,292 @@
 #include "MoeFixture.hpp"
+#include "TestMethodReplacement.hpp"
 #include "ane/ProgramInstrumentation.hpp"
 #include "ops/HotExperts.hpp"
 
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+
+#include <atomic>
+#include <bit>
 #include <cstdio>
 #include <limits>
+#include <optional>
 
 using namespace splash;
 using namespace moe_fixture;
+
+namespace {
+
+// A command buffer that fails ahead of a host step, as metal_backend_test.mm
+// makes one: armed with a host step's value (its place among its command's
+// host steps, from 1), the buffer that would raise the steps' event to it runs
+// and never signals, and reports a failure from its end on. The backend's
+// runner then skips the step, and every later one of the command.
+std::atomic<uint64_t> failingSignal{0};
+std::atomic<void *> failedBuffer{nullptr};
+IMP originalSignalEncoding = nullptr, originalBufferStatus = nullptr, originalBufferError = nullptr;
+
+float fromBits(uint16_t bits) { return float(std::bit_cast<__bf16>(bits)); }
+
+void failBeforeHostStep(id command, SEL selector, id<MTLSharedEvent> event, uint64_t value) {
+  uint64_t armed = value;
+  if (!value || !failingSignal.compare_exchange_strong(armed, 0)) {
+    reinterpret_cast<void (*)(id, SEL, id<MTLSharedEvent>, uint64_t)>(originalSignalEncoding)(command, selector, event,
+                                                                                               value);
+    return;
+  }
+  [command addCompletedHandler:^(id<MTLCommandBuffer> ended) {
+    failedBuffer.store((__bridge void *)ended);
+  }];
+}
+MTLCommandBufferStatus failedBufferStatus(id command, SEL selector) {
+  if ((__bridge void *)command == failedBuffer.load())
+    return MTLCommandBufferStatusError;
+  return reinterpret_cast<MTLCommandBufferStatus (*)(id, SEL)>(originalBufferStatus)(command, selector);
+}
+NSError *failedBufferError(id command, SEL selector) {
+  if ((__bridge void *)command == failedBuffer.load())
+    return [NSError errorWithDomain:MTLCommandBufferErrorDomain
+                               code:MTLCommandBufferErrorPageFault
+                           userInfo:@{NSLocalizedDescriptionKey : @"test fault before a signal"}];
+  return reinterpret_cast<NSError *(*)(id, SEL)>(originalBufferError)(command, selector);
+}
+
+// Why a hot layer's classify step does not run to its end: it throws at a
+// tile count past its plan's, an earlier host step of its command threw, or
+// the command buffer before it failed. None: it runs.
+enum class Cause { None, TileCount, EarlierStep, FailedBuffer };
+// Where layer 1 finds the stage layer 0 left, and which layer's expert
+// outputs are read: layer 1's, the first hot layer of the command after layer
+// 0's (Later) or the layer after layer 0 in one command (Same); or layer 2's,
+// the hot layer after layer 1 in a command of the three with a buffer break
+// after each layer's work, as GPU families 7 and 8 encode a prefill (Broken).
+enum class Place { Later, Same, Broken };
+
+// Hot layers of one scratch, and so of one stage, after one that left the
+// stage armed. Layer 0 routes forty rows to expert 0, twenty-four to expert 2
+// and nine to expert 6, in two groups: its fused group's evaluation is
+// poisoned, so it publishes expert 0's forty rows and leaves expert 2's three
+// tiles to replay. Layers 1 and 2, of other rows each, route the forty rows
+// to expert 6 and the nine to expert 0, so that the grouped rows of layer
+// 0's published rows and of its tiles are other experts' in their grouping.
+// With a cause, layer 1's classify step does not run to its end and no step
+// after it runs. The command fails, and the expert outputs of the layer read
+// are, bit for bit, the GPU's own of that layer, whatever the stage holds:
+// layer 1's from an expert output of a value no pass computes, layer 2's from
+// layer 1's. A merge of the stage's rows would put layer 0's rows of expert 0
+// over them, and a replay of its tiles expert 2's outputs of rows routed to
+// expert 6. With no cause every step runs, and the layer read merges its own
+// fifty-six rows, from the marked value: a merge that took its stage for
+// another's would leave them marked.
+bool staleStage(const char *library, Cause cause, Place place) {
+  metal::MetalBackend gpu(library);
+  constexpr uint32_t rows = 73, hidden = 256;
+  ops::MoeShape shape{hidden, 8, 8, 256};
+  auto model = makeModel(gpu, shape, GGUF_FMT_AF4G64, true, true);
+  shape.expertsPerToken = 1;
+  std::vector<float> router(size_t(shape.experts) * hidden);
+  router[0] = router[2 * hidden + 1] = router[6 * hidden + 2] = 1;
+  model.weights.router = floatSegment(gpu, router, shape.experts, hidden);
+  const auto tile = gpu.capabilities().appleGpuFamily < 9 ? ops::MoeGgufTile::Mma : ops::MoeGgufTile::Staged;
+  const auto plan = ops::MoE::plan(shape, rows, {.expertTile = ops::MoeExpertTile::M8, .ggufTile = tile});
+  Buffers b;
+  allocate(gpu, b, plan);
+  b.moe.residual = bfloatBuffer(gpu, activations(rows * hidden), "residual");
+  b.moe.output = zeros(gpu, rows * hidden * 2, "output");
+  // A layer's buffers: the scratch, and rows of its own, whose first three
+  // columns pick the row's expert.
+  const auto layerBuffers = [&](bool swapped) {
+    auto inputs = activations(size_t(rows) * hidden);
+    for (uint32_t r = 0; r < rows; ++r) {
+      const auto id = (17 * r) % rows;
+      inputs[r * hidden + (swapped ? 2 : 0)] = id < 40;
+      inputs[r * hidden + 1] = id >= 40 && id < 64;
+      inputs[r * hidden + (swapped ? 0 : 2)] = id >= 64;
+    }
+    ops::MoeBuffers layer = b.moe;
+    layer.input = bfloatBuffer(gpu, inputs, "layer input");
+    return layer;
+  };
+  const std::array<ops::MoeBuffers, 3> layers{layerBuffers(false), layerBuffers(true), layerBuffers(true)};
+  const uint32_t last = place == Place::Broken ? 2 : 1;
+  const ops::MoeScratch &scratch = b.moe.scratch;
+  const size_t expertElements = scratch.expertOutput.sizeBytes() / 2;
+  const size_t groupedElements = size_t(rows) * shape.routesPerToken() * hidden;
+  constexpr uint16_t marker = 0x4780; // 65536 in bf16.
+  const auto mark = [&] {
+    std::fill_n(static_cast<uint16_t *>(scratch.expertOutput.contents()), expertElements, marker);
+  };
+  // What a layer left: each route's expert and its expert output, a row's
+  // two routes one after another, as the grouping gives a route another
+  // grouped row from one run to the next; the expert output past the grouped
+  // rows, which no pass writes; the layer's output rows; and whether a
+  // grouped row holds the marked value, as one no pass wrote does.
+  struct Rows {
+    std::vector<uint32_t> experts;
+    std::vector<uint16_t> routed, past, output;
+    bool marked = false;
+    bool operator==(const Rows &) const = default;
+  };
+  const uint32_t routes = rows * shape.routesPerToken();
+  const auto read = [&] {
+    const auto *expert = static_cast<const uint16_t *>(scratch.expertOutput.contents());
+    const auto *output = static_cast<const uint16_t *>(b.moe.output.contents());
+    const auto *groupedRow = static_cast<const uint32_t *>(scratch.routeRows.contents());
+    const auto *selected = static_cast<const uint32_t *>(scratch.selectedExperts.contents());
+    Rows left{{selected, selected + routes},
+              {},
+              {expert + groupedElements, expert + expertElements},
+              {output, output + rows * hidden},
+              std::find(expert, expert + groupedElements, marker) != expert + groupedElements};
+    for (uint32_t route = 0; route < routes; ++route) {
+      if (groupedRow[route] >= routes)
+        return Rows{};
+      left.routed.insert(left.routed.end(), expert + size_t(groupedRow[route]) * hidden,
+                         expert + size_t(groupedRow[route] + 1) * hidden);
+    }
+    return left;
+  };
+  // The GPU's own of the layer read, every grouped row computed.
+  if (groupedElements > expertElements)
+    return false;
+  mark();
+  {
+    metal::CommandGraph graph;
+    ops::MoE::addRouting(graph, layers[last], model.weights, plan);
+    ops::MoE::addRouted(graph, layers[last], model.weights, plan, nullptr, nullptr, last);
+    (void)gpu.submitCommandAsync(graph.command()).wait();
+  }
+  const Rows baseline = read();
+  if (baseline.routed.empty() || baseline.marked)
+    return false;
+
+  ops::HotExperts::configure("group3/0:2:32,0:6:32,0:0:64,1:2:32,1:6:32,1:0:64,2:2:32,2:6:32,2:0:64");
+  ane::ProgramInstrumentation::arm({.poisonedEvaluation = 1});
+  auto hot = ops::HotExperts::create(gpu, 3, 8);
+  const auto addLayer = [&](metal::CommandGraph &graph, uint32_t layer, const std::function<void()> &between = {}) {
+    ops::MoE::addRouting(graph, layers[layer], model.weights, plan);
+    if (between)
+      graph.host(between);
+    ops::MoE::addRouted(graph, layers[layer], model.weights, plan, nullptr, hot.get(), layer);
+    if (place == Place::Broken && layer < last)
+      graph.split();
+  };
+  const auto hostSteps = [](const metal::CommandGraph &graph) {
+    return static_cast<uint64_t>(std::ranges::count(graph.command().events, metal::EventStep::Kind::Host,
+                                                    &metal::EventStep::kind));
+  };
+  metal::CommandGraph graph;
+  if (place == Place::Later) {
+    metal::CommandGraph before;
+    addLayer(before, 0);
+    (void)gpu.submitCommandAsync(before.command()).wait();
+    if (hot->completedRows() != 40 || hot->completedEvaluations() != 1)
+      return false;
+  } else {
+    addLayer(graph, 0);
+  }
+  // A host step marks the expert output once the layers before it ended:
+  // ahead of the last layer where every step runs, and else ahead of layer
+  // 1's classify step, where it also makes the cause. After the layer's
+  // grouping, a tile count past the plan's, which the classify step refuses
+  // and no pass beside or after it reads (the cold passes run on the resident
+  // tiles' count and grids); or ahead of its routing, a throw, or nothing,
+  // for the buffer that holds the routing to fail.
+  auto *count = static_cast<MoeTileCount *>(scratch.tileCount.contents());
+  const uint32_t tooMany = plan.maximumTiles() + 1;
+  const uint32_t markedLayer = cause == Cause::None ? last : 1;
+  for (uint32_t layer = 1; layer < markedLayer; ++layer)
+    addLayer(graph, layer);
+  if (cause == Cause::TileCount) {
+    addLayer(graph, markedLayer, [&, count] {
+      mark();
+      count->tiles = tooMany;
+    });
+  } else {
+    graph.host([&, cause] {
+      mark();
+      if (cause == Cause::EarlierStep)
+        throw std::runtime_error("test host failure");
+    });
+    const uint64_t classify = hostSteps(graph) + 1;
+    addLayer(graph, markedLayer);
+    if (cause == Cause::FailedBuffer)
+      failingSignal = classify;
+  }
+  for (uint32_t layer = markedLayer + 1; layer <= last; ++layer)
+    addLayer(graph, layer);
+  std::string failure;
+  {
+    id<MTLCommandBuffer> probe = [[MTLCreateSystemDefaultDevice() newCommandQueue] commandBuffer];
+    std::optional<test::MethodReplacement> signal, status, error;
+    if (cause == Cause::FailedBuffer) {
+      signal.emplace(probe, @selector(encodeSignalEvent:value:), reinterpret_cast<IMP>(failBeforeHostStep));
+      originalSignalEncoding = signal->original;
+      status.emplace(probe, @selector(status), reinterpret_cast<IMP>(failedBufferStatus));
+      originalBufferStatus = status->original;
+      error.emplace(probe, @selector(error), reinterpret_cast<IMP>(failedBufferError));
+      originalBufferError = error->original;
+    }
+    try {
+      (void)gpu.submitCommandAsync(graph.command()).wait();
+    } catch (const std::exception &thrown) {
+      failure = thrown.what();
+    }
+  }
+  const bool armed = failingSignal.exchange(0) != 0;
+  failedBuffer.store(nullptr);
+  const Rows result = read();
+  const char *where = place == Place::Later   ? "the command before"
+                      : place == Place::Same ? "the layer before it"
+                                             : "the layer before it, a buffer break a layer";
+  if (cause == Cause::None) {
+    // Every layer ran. Of the last, expert 2's twenty-four rows and
+    // thirty-two of expert 6's are the ANE's, about as far from the GPU's as
+    // the ANE's rows of the cases above, where a row of another layer or
+    // route would lie as far off as its norm; every other route's are the
+    // GPU's own, and no grouped row is left as marked.
+    size_t differing = 0;
+    double error = 0, norm = 0;
+    for (uint32_t route = 0; route < routes && result.routed.size() == baseline.routed.size(); ++route) {
+      const auto from = result.routed.begin() + size_t(route) * hidden;
+      const auto own = baseline.routed.begin() + size_t(route) * hidden;
+      if (std::equal(from, from + hidden, own))
+        continue;
+      ++differing;
+      for (uint32_t column = 0; column < hidden; ++column) {
+        const float value = fromBits(from[column]), expected = fromBits(own[column]);
+        error += std::pow(value - expected, 2);
+        norm += std::pow(expected, 2);
+      }
+    }
+    const double relative = norm > 0 ? std::sqrt(error / norm) : std::numeric_limits<double>::infinity();
+    std::printf("every step run, stage armed by %s: %zu routes' expert outputs differ from the GPU's, by a relative "
+                "RMS error of %.6f, and %s\n",
+                where, differing, relative,
+                result.marked ? "grouped rows are left as marked" : "no grouped row is left as marked");
+    return failure.empty() && gpu.healthy() && hot->completedRows() == 40 + 56 * uint64_t{last} &&
+           hot->completedEvaluations() == 1 + uint64_t{last} && !result.marked && differing == 56 && relative < 0.25 &&
+           result.experts == baseline.experts && result.past == baseline.past;
+  }
+  const char *expected = cause == Cause::TileCount     ? "host step failed: invalid MoE tile count"
+                         : cause == Cause::EarlierStep ? "host step failed: test host failure"
+                                                       : "test fault before a signal";
+  const char *why = cause == Cause::TileCount     ? "threw at its tile count"
+                    : cause == Cause::EarlierStep ? "skipped after a step that threw"
+                                                  : "skipped after a failed buffer";
+  const bool failed = failure.find(expected) != std::string::npos && !gpu.healthy() && !armed;
+  // Layer 0 published its rows and no later layer any.
+  const bool published = hot->completedRows() == 40 && hot->completedEvaluations() == 1;
+  std::printf("classify step %s, stage armed by %s: the command %s, the %s expert outputs %s the GPU's\n", why, where,
+              failed ? "failed" : "did not fail as expected", place == Place::Broken ? "next hot layer's" : "layer's",
+              result == baseline ? "are" : "are not");
+  if (!failed)
+    std::fprintf(stderr, "the command's failure: \"%s\"\n", failure.c_str());
+  return failed && published && result == baseline;
+}
+
+} // namespace
 
 int main(int argc, char **argv) {
   if (argc != 2)
@@ -295,5 +575,20 @@ int main(int argc, char **argv) {
       twoParts || wideFailing->completedRows() != 0)
     return 1;
   std::puts("GPU replay over two column parts matches baseline exactly");
+
+  // Hot layers on the stage another left armed, layer 1's classify step run
+  // to its end or not: every case runs, so that one run names each that
+  // fails.
+  size_t failed = 0;
+  for (const Place place : {Place::Same, Place::Broken})
+    failed += !staleStage(argv[1], Cause::None, place);
+  for (const Cause cause : {Cause::TileCount, Cause::EarlierStep, Cause::FailedBuffer})
+    for (const Place place : {Place::Later, Place::Same, Place::Broken})
+      failed += !staleStage(argv[1], cause, place);
+  if (failed) {
+    std::printf("%zu of 11 cases of a hot layer on an armed stage failed\n", failed);
+    return 1;
+  }
+  std::puts("a hot layer whose classify step did not run merges and replays nothing of the stage it finds");
   return 0;
 }
