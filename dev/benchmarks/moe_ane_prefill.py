@@ -8,10 +8,11 @@ for every request the response timings, the slice of the server log written
 during it, and the engine's /status prefill counters before and after.
 
 Each row is checked: nothing cached, the ANE counters its mode expects and the
-timing lines its session asked for. These decide the exit code. Whether the
-answer holds a standalone 42 is kept per row (answer_42) and counted in the
-summary, but decides nothing: twelve output tokens at times end before the
-number, after a prefill that was fine.
+timing lines its session asked for, in which no evaluate step may start before
+the gather beside its layer's classify step ended. These decide the exit code.
+Whether the answer holds a standalone 42 is kept per row (answer_42) and
+counted in the summary, but decides nothing: twelve output tokens at times end
+before the number, after a prefill that was fine.
 
 Modes: gpu (no --moe-ane-experts), serial (the profile verbatim: one ANE
 evaluation per expert) and group3 ("group3/" + the profile: up to three
@@ -289,6 +290,15 @@ def checks_for(row: dict, mode: str, expected: dict, timed: bool) -> dict:
         checks["timing_layers"] = all(parts.get(k, {}).get("count") == expected["hot_layers"]
                                       for k in ("margin", "merge_gap", "merge_copy", "step_engine"))
         checks["timing_calls"] = parts.get("call_engine", {}).get("count") == expected["ane_hardware_calls"]
+        # The evaluate step reads on the CPU the rows the gather beside the
+        # classify step wrote, and nothing but the order of the queue's
+        # buffers holds it behind the gather: one taken up before the later of
+        # the classify step's return and the gather's end (evaluate_pickup
+        # below zero) may have fed the ANE stale rows, with every counter as
+        # expected. A tree from before that gather counts from the classify
+        # step's return, which the step never precedes.
+        least = parts.get("evaluate_pickup", {}).get("least_us")
+        checks["evaluate_after_gather"] = least is not None and least >= 0
     if mode == "gpu":
         checks["no_moe_ane_lines"] = c["moe_ane_lines"] == 0
     else:
