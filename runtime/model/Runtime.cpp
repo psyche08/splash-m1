@@ -21,6 +21,7 @@
 
 #include "metal/CommandGraph.hpp"
 #include "ops/AneFfn.hpp"
+#include "ops/HotExperts.hpp"
 #include "ops/Linear.hpp"
 #include "ops/PagedAttention.hpp"
 #include "ops/PagedKv.hpp"
@@ -145,6 +146,7 @@ public:
     CommandTiming timing = ticket_.wait();
     // The command's time counts its encodes', which it also reports apart.
     timing.gpuSeconds += encodes_.gpuSeconds;
+    timing.bufferSeconds += encodes_.bufferSeconds;
     timing.encodeGpuSeconds = encodes_.gpuSeconds;
     timing.wallSeconds += encodes_.wallSeconds;
     imageEncodeMilliseconds_ = encodes_.wallSeconds * 1000.0;
@@ -3945,9 +3947,11 @@ Runtime::prefillAsync(const BatchPlan &plan,
           impl->encodePrefillGraph(again, encodes, items, entries, *reads, layers));
       const CommandTiming rerun = impl->backend.submitCommandAsync(again.command()).wait();
       timing.gpuSeconds += rerun.gpuSeconds;
+      timing.bufferSeconds += rerun.bufferSeconds;
       timing.wallSeconds += rerun.wallSeconds;
       ++impl->counters.aneFfnReruns;
     }
+    ops::HotExperts::report(timing);
     reads->end();
     std::array<std::vector<uint64_t>, kLaneCount> unreadable = Impl::unreadableBlocks(*reads);
     // A pass before the last commits nothing: the rows go on in the next,

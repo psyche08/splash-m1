@@ -1,16 +1,22 @@
 #include "ops/HotExperts.hpp"
+#include "AwakeClock.hpp"
+#include "StderrLine.hpp"
 #include "ane/Program.hpp"
 #include "metal/abi/QuantFormat.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <future>
+#include <iomanip>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <sstream>
 
@@ -56,6 +62,153 @@ std::vector<HotExpertSpec> parse(std::string_view text) {
     text.remove_prefix(1);
   }
   return specs;
+}
+
+// The timing probes (SPLASH_MOE_ANE_TIMING=1): the parts of a prefill
+// command's hot layers, summed in fixed storage from the command's first
+// host step to HotExperts::report. A call's parts count once per ANE
+// evaluation, every other part once per hot layer of the command (a step).
+// A hot layer runs GPU buffer A (routing, gather), the classify step, buffer
+// C (the cold passes) beside the evaluate step, the merge step, and buffer E
+// (the replay pass, the combine and the layers' work up to the next hot
+// layer's classify step). Both steps beside C end at the later of the two,
+// the join.
+enum Part : size_t {
+  // From A's GPU end to the runner taking the classify step up, its work,
+  // from its return to C's GPU start, and the three together: the time the
+  // GPU idles around the step.
+  ClassifyPickup,
+  ClassifyWork,
+  ClassifyResume,
+  ClassifyGap,
+  // From the classify step's return: the GPU end of the buffer that signals
+  // the evaluate step, which holds nothing else and is committed ahead of C,
+  // and the runner taking the evaluate step up. Then the step's work: the
+  // evaluations of the layer's groups.
+  EvaluateSignal,
+  EvaluatePickup,
+  EvaluateWork,
+  // C's GPU start less the GPU end of that buffer, and C from its GPU start
+  // to its end.
+  ColdAfterSignal,
+  ColdGpu,
+  // The evaluate step's return less C's GPU end: positive where the ANE side
+  // ended last and stretched the layer by as much (AneLate), else the GPU
+  // side ended last and the ANE's result waited (GpuLate, its magnitude).
+  Margin,
+  AneLate,
+  GpuLate,
+  // Less C's GPU end: the GPU end of the buffer that signals the merge step,
+  // which holds nothing else and is committed once the evaluate step
+  // returned, and the runner taking the merge step up. Negative where the
+  // merge step did not wait for C.
+  MergeSignalAfterCold,
+  MergePickupAfterCold,
+  // The runner taking the merge step up, from the evaluate step's return
+  // and from the join.
+  MergePickupAfterEvaluate,
+  MergePickup,
+  // The merge step's work, of it the copies of the evaluations' rows into
+  // the expert output and the lines it writes to stderr, from its return to
+  // E's GPU start, and from C's GPU end to E's GPU start: the time the GPU
+  // idles around the step, which counts a positive margin.
+  MergeWork,
+  MergeCopy,
+  MergePrint,
+  MergeResume,
+  MergeGap,
+  // An evaluation (ExpertProgram::evaluate): the conversion of its rows into
+  // the input surface, the call that queues it, from before that call to the
+  // ANE's completion report (the call's time counts in it), from the report
+  // to the runner going on, and the conversion of its output rows.
+  CallConvertIn,
+  CallSubmit,
+  CallEngine,
+  CallWake,
+  CallConvertOut,
+  // The same parts summed over the evaluations of one layer.
+  StepConvertIn,
+  StepSubmit,
+  StepEngine,
+  StepWake,
+  StepConvertOut,
+  Parts
+};
+constexpr std::array<const char *, Parts> partNames = {
+    "classify_pickup", "classify_work", "classify_resume", "classify_gap", "evaluate_signal", "evaluate_pickup",
+    "evaluate_work", "cold_after_signal", "cold_gpu", "margin", "ane_late", "gpu_late", "merge_signal_after_cold",
+    "merge_pickup_after_cold", "merge_pickup_after_evaluate", "merge_pickup", "merge_work", "merge_copy",
+    "merge_print", "merge_resume", "merge_gap", "call_convert_in", "call_submit", "call_engine", "call_wake",
+    "call_convert_out", "step_convert_in", "step_submit", "step_engine", "step_wake", "step_convert_out"};
+// The upper bounds of the buckets a part's times fall in by their magnitude,
+// but the last bucket's, in microseconds.
+constexpr std::array<double, 9> bucketBounds = {50, 100, 200, 400, 800, 1600, 3200, 6400, 12800};
+// An evaluation's parts in seconds, in the order of Part's from CallConvertIn.
+using EvaluationTimes = std::array<double, 5>;
+struct TimingProbe {
+  // A part's times since the last report: how many, their sum, the least and
+  // the most with the number of times before it, and the same count and sum
+  // per bucket.
+  struct Span {
+    uint32_t count = 0, mostAt = 0;
+    double sum = 0, least = 0, most = 0;
+    std::array<uint32_t, bucketBounds.size() + 1> counts{};
+    std::array<double, bucketBounds.size() + 1> sums{};
+  };
+  bool on = false;
+  std::mutex mutex;
+  std::array<Span, Parts> parts{};
+
+  // Under mutex, as every change of the sums is: the runner, Metal's
+  // completion thread and the thread that reports take turns.
+  void add(size_t part, double seconds) {
+    Span &span = parts[part];
+    if (!span.count || seconds < span.least)
+      span.least = seconds;
+    if (!span.count || seconds > span.most) {
+      span.most = seconds;
+      span.mostAt = span.count;
+    }
+    const size_t bucket = std::ranges::upper_bound(bucketBounds, std::abs(seconds) * 1e6) - bucketBounds.begin();
+    ++span.counts[bucket];
+    span.sums[bucket] += seconds;
+    span.sum += seconds;
+    ++span.count;
+  }
+  void add(Part first, const EvaluationTimes &times) {
+    for (size_t part = 0; part < times.size(); ++part)
+      add(first + part, times[part]);
+  }
+  // A hot layer's three round trips, once its command completed.
+  void step(const metal::HostStepTiming &classify, const metal::HostStepTiming &evaluate,
+            const metal::HostStepTiming &merge) {
+    const double coldStart = evaluate.besideStart, coldEnd = evaluate.besideEnd;
+    const double margin = evaluate.done - coldEnd;
+    const std::lock_guard hold(mutex);
+    add(ClassifyPickup, classify.pickup - classify.beforeEnd);
+    add(ClassifyWork, classify.done - classify.pickup);
+    add(ClassifyResume, coldStart - classify.done);
+    add(ClassifyGap, coldStart - classify.beforeEnd);
+    add(EvaluateSignal, evaluate.beforeEnd - classify.done);
+    add(EvaluatePickup, evaluate.pickup - classify.done);
+    add(EvaluateWork, evaluate.done - evaluate.pickup);
+    add(ColdAfterSignal, coldStart - evaluate.beforeEnd);
+    add(ColdGpu, coldEnd - coldStart);
+    add(Margin, margin);
+    add(margin > 0 ? AneLate : GpuLate, std::abs(margin));
+    add(MergeSignalAfterCold, merge.beforeEnd - coldEnd);
+    add(MergePickupAfterCold, merge.pickup - coldEnd);
+    add(MergePickupAfterEvaluate, merge.pickup - evaluate.done);
+    add(MergePickup, merge.pickup - std::max(evaluate.done, coldEnd));
+    add(MergeWork, merge.done - merge.pickup);
+    add(MergeResume, merge.afterStart - merge.done);
+    add(MergeGap, merge.afterStart - coldEnd);
+  }
+} probe;
+// The awake clock's seconds, which a command buffer's GPU times count too,
+// while the probes are on.
+double stamp() {
+  return probe.on ? std::chrono::duration<double>(AwakeClock::now().time_since_epoch()).count() : 0.0;
 }
 
 float fromBf16(uint16_t x) { return std::bit_cast<float>(uint32_t{x} << 16); }
@@ -167,7 +320,8 @@ public:
     binding_.emplace(program_->bind(program_->procedure("expert"), std::span(&input_, 1), output_));
   }
 
-  bool evaluate(std::span<Job> jobs, const uint16_t *input) {
+  bool evaluate(std::span<Job> jobs, const uint16_t *input, EvaluationTimes &times) {
+    const double begun = stamp();
     auto x = static_cast<_Float16 *>(input_.buffer.contents());
     const size_t stride = input_.strideBytes / sizeof(*x);
     for (size_t g = 0; g < jobs.size(); ++g) {
@@ -179,13 +333,23 @@ public:
         std::fill(dst + rows.size(), dst + rows_, _Float16(0));
       }
     }
-    auto done = std::make_shared<std::promise<bool>>();
-    auto future = done->get_future();
+    struct Report {
+      std::promise<bool> result;
+      double at = 0;
+    };
+    auto done = std::make_shared<Report>();
+    auto future = done->result.get_future();
     const auto wait = ++serial_, signal = ++serial_;
+    const double filled = stamp();
     event_.signal(wait);
-    program_->enqueue(*binding_, event_, wait, signal, [done](bool ok) { done->set_value(ok); });
+    program_->enqueue(*binding_, event_, wait, signal, [done](bool ok) {
+      done->at = stamp();
+      done->result.set_value(ok);
+    });
+    const double queued = stamp();
     if (future.wait_for(std::chrono::seconds(5)) != std::future_status::ready || !future.get())
       return false;
+    const double woken = stamp();
     auto y = static_cast<const _Float16 *>(output_.buffer.contents());
     for (size_t g = 0; g < jobs.size(); ++g) {
       auto &job = jobs[g];
@@ -198,6 +362,7 @@ public:
           job.output[r * hidden_ + col] = toBf16(value);
         }
     }
+    times = {filled - begun, queued - filled, done->at - filled, woken - done->at, stamp() - woken};
     return true;
   }
 
@@ -229,8 +394,47 @@ struct HotExperts::Impl {
 void HotExperts::configure(std::string profile) {
   (void)parse(profile);
   selection = std::move(profile);
+  const char *timing = std::getenv("SPLASH_MOE_ANE_TIMING");
+  if (!probe.on && timing && std::string_view(timing) == "1") {
+    probe.on = true;
+    writeStderrLine("moe-ane-timing on");
+  }
 }
 const std::string &HotExperts::profile() { return selection; }
+// One line of JSON: the command's wall and GPU times and the sum of its
+// buffers' GPU times, and each part as its count, sum, least, most, the
+// number of times before the most, and its buckets' counts and sums
+// (bucketBounds); all times in microseconds. A command without a hot layer
+// writes its own times alone. The sums then start again.
+void HotExperts::report(const metal::CommandTiming &command) {
+  if (!probe.on)
+    return;
+  std::ostringstream line;
+  line << std::fixed << std::setprecision(1) << "moe-ane-timing {\"wall_us\":" << command.wallSeconds * 1e6
+       << ",\"gpu_us\":" << command.gpuSeconds * 1e6 << ",\"buffers_us\":" << command.bufferSeconds * 1e6;
+  {
+    const std::lock_guard hold(probe.mutex);
+    for (size_t part = 0; part < Parts; ++part) {
+      const TimingProbe::Span &span = probe.parts[part];
+      if (!span.count)
+        continue;
+      const auto list = [&](const auto &values, auto scale) {
+        for (size_t bucket = 0; bucket < values.size(); ++bucket)
+          line << (bucket ? ',' : '[') << values[bucket] * scale;
+        line << ']';
+      };
+      line << ",\"" << partNames[part] << "\":[" << span.count << ',' << span.sum * 1e6 << ',' << span.least * 1e6
+           << ',' << span.most * 1e6 << ',' << span.mostAt << ',';
+      list(span.counts, 1u);
+      line << ',';
+      list(span.sums, 1e6);
+      line << ']';
+    }
+    probe.parts = {};
+  }
+  line << '}';
+  writeStderrLine(line.str());
+}
 HotExperts::HotExperts(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 HotExperts::~HotExperts() = default;
 
@@ -312,6 +516,15 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
     passes(MOE_TILES_ALL);
     return;
   }
+  // The timing probes' round trips of the layer's three steps, which the
+  // command's completion hands on in their order.
+  std::function<void(const metal::HostStepTiming &)> classified, evaluated, merged;
+  if (probe.on) {
+    auto trips = std::make_shared<std::array<metal::HostStepTiming, 2>>();
+    classified = [trips](const metal::HostStepTiming &trip) { (*trips)[0] = trip; };
+    evaluated = [trips](const metal::HostStepTiming &trip) { (*trips)[1] = trip; };
+    merged = [trips](const metal::HostStepTiming &trip) { probe.step((*trips)[0], (*trips)[1], trip); };
+  }
   // Phase 1: classify after routing and gather. The GPU row map remains
   // exactly as the router wrote it. Capacity overflow stays in the cold pass.
   graph.host([batch, scratch, maxTiles] {
@@ -353,13 +566,14 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
       count->loaded_down_grid[i] = count->down_grid[i];
     }
     count->resident_gate_up_grid[1] = count->resident_down_grid[1] = count->resident;
-  });
+  }, classified);
   // Write to host-owned rows while Metal reads the same gathered input and
   // computes disjoint experts. Publish only after both branches have joined.
   graph.host(
       [batch, scratch, layer] {
         auto input = static_cast<const uint16_t *>(scratch.groupedInput.contents());
         auto remaining = std::span(batch->jobs);
+        EvaluationTimes layerTimes{};
         while (!remaining.empty()) {
           auto &group = *remaining.front().group;
           auto jobs = remaining.first(group.specs.size());
@@ -367,10 +581,17 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
           if (std::ranges::all_of(jobs, [](const Job &job) { return job.rows.empty(); }))
             continue;
           bool success = false;
+          EvaluationTimes times{};
           try {
-            success = group.program->evaluate(jobs, input);
+            success = group.program->evaluate(jobs, input, times);
           } catch (const std::exception &e) {
             std::fprintf(stderr, "moe-ane evaluation: %s\n", e.what());
+          }
+          if (probe.on && success) {
+            const std::lock_guard hold(probe.mutex);
+            probe.add(CallConvertIn, times);
+            for (size_t part = 0; part < times.size(); ++part)
+              layerTimes[part] += times[part];
           }
           if (success)
             ++group.evaluations;
@@ -381,8 +602,12 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
           if (jobs.size() > 1)
             std::fprintf(stderr, "moe-ane evaluation layer %u group %zu success %d\n", layer, jobs.size(), success);
         }
+        if (probe.on) {
+          const std::lock_guard hold(probe.mutex);
+          probe.add(StepConvertIn, layerTimes);
+        }
       },
-      {}, metal::HostStepGpu::Idle, {}, [&] { passes(MOE_TILES_RESIDENT); });
+      evaluated, metal::HostStepGpu::Idle, {}, [&] { passes(MOE_TILES_RESIDENT); });
   graph.host([batch, scratch, shape, layer] {
     auto tiles = static_cast<MoeTileDescriptor *>(scratch.tileDescriptors.contents());
     auto count = static_cast<MoeTileCount *>(scratch.tileCount.contents());
@@ -396,20 +621,30 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
     }
     count->tiles = failed;
     count->loaded_gate_up_grid[1] = count->loaded_down_grid[1] = failed - count->resident;
+    double copying = 0, printing = 0;
     for (const auto &job : batch->jobs) {
       if (job.rows.empty())
         continue;
+      const double begun = stamp();
       if (job.succeeded) {
         job.group->completed += job.rows.size();
         for (size_t r = 0; r < job.rows.size(); ++r)
           std::copy_n(job.output.data() + r * shape.hiddenSize, shape.hiddenSize,
                       output + size_t(job.rows[r]) * shape.hiddenSize);
       }
+      const double copied = stamp();
       std::fprintf(stderr, "moe-ane layer %u expert %u rows %zu capacity %u device %s\n", layer,
                    job.spec.expert, job.rows.size(), job.spec.rows,
                    job.succeeded ? "ANE" : "GPU-fallback");
+      copying += copied - begun;
+      printing += stamp() - copied;
     }
-  });
+    if (probe.on) {
+      const std::lock_guard hold(probe.mutex);
+      probe.add(MergeCopy, copying);
+      probe.add(MergePrint, printing);
+    }
+  }, merged);
   passes(MOE_TILES_LOADED);
 }
 } // namespace splash::ops

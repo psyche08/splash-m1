@@ -190,6 +190,13 @@ struct HostStepTiming {
   double pickupSeconds = 0.0;
   double workSeconds = 0.0;
   double resumeSeconds = 0.0;
+  // The round trip's instants on that clock, for a step timed against its
+  // command's other steps: the GPU end of the work before the step, the
+  // runner taking it up, its work's return and the GPU start of the work
+  // after it; and the GPU start and end of the buffer of its beside
+  // dispatches (EventStep::beside), zero for a step without any.
+  double beforeEnd = 0.0, pickup = 0.0, done = 0.0, afterStart = 0.0;
+  double besideStart = 0.0, besideEnd = 0.0;
 };
 
 // What the GPU does through a host step (EventStep::Kind::Host): it idles,
@@ -312,6 +319,10 @@ struct CommandTiming {
   // median, each from its GPU start to its end: a buffer's wait for the other
   // agent counts in it.
   double longestBufferSeconds = 0.0, medianBufferSeconds = 0.0;
+  // The sum of its buffers' times, each from its GPU start to its end:
+  // gpuSeconds less the time none of its buffers ran, which its host steps
+  // and its waits for the other agent leave the GPU idle.
+  double bufferSeconds = 0.0;
 };
 
 // Move-only ownership of one submitted Metal command. Completion is signalled

@@ -9,10 +9,15 @@ namespace splash::ops {
 // The serving process selects its profile once, before creating a target.
 // "trace" observes route counts only. A group3/ prefix packs same-capacity
 // entries of one layer together. Each entry is layer:expert:rows.
+// SPLASH_MOE_ANE_TIMING=1 in its environment, read with the profile, turns the
+// timing probes of the hot layers on.
 class HotExperts final {
 public:
   static void configure(std::string profile);
   static const std::string &profile();
+  // With the timing probes on, writes a completed prefill command's
+  // moe-ane-timing line: its times, and the parts of its hot layers.
+  static void report(const metal::CommandTiming &command);
   static std::unique_ptr<HotExperts> create(metal::MetalBackend &backend, uint32_t layers, uint32_t experts);
   ~HotExperts();
   uint64_t completedRows() const;
