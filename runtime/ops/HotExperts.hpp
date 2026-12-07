@@ -23,10 +23,14 @@ public:
   uint64_t completedRows() const;
   uint64_t completedEvaluations() const;
   bool takes(uint32_t layer) const;
-  // Immediately after the gather: partition whole tiles, preserving first_row,
-  // run the cold passes beside the ANE, and replay failed hot tiles on Metal.
+  // Immediately after the grouping of a step whose every route has its
+  // grouped row: partition whole tiles, preserving first_row, beside the
+  // gather, run the cold passes beside the ANE, and replay failed hot tiles on
+  // Metal. `gather` adds the step's gather: over the tiles, or with true the
+  // one that uses neither the tiles nor their count, which the partition
+  // writes. A layer left to the GPU gathers over the tiles ahead of its passes.
   void add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffers &buffers, const BlockMoeWeights &weights,
-           const MoePlan &plan, const std::function<void(uint32_t)> &passes);
+           const MoePlan &plan, const std::function<void(bool)> &gather, const std::function<void(uint32_t)> &passes);
 
 private:
   struct Impl;

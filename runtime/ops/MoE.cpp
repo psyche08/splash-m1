@@ -265,6 +265,19 @@ void addGather(metal::CommandGraph &graph, const MoeBuffers &buffers, const MoeP
             {plan.maximumTiles(), shape.hiddenSize / 256, 1});
 }
 
+// The same rows of a step whose every route has its grouped row (a prompt
+// chunk's), by the grouped routes alone (moe_gather_routes): the gather beside
+// the host step that reorders the tiles (HotExperts::add), in blocks of a
+// tile's rows.
+void addRouteGather(metal::CommandGraph &graph, const MoeBuffers &buffers, const MoePlan &plan) {
+  const MoeShape shape = plan.shape();
+  const MoeScratch &scratch = buffers.scratch;
+  const uint32_t rows = plan.rows() * shape.routesPerToken(), block = plan.tileRows();
+  graph.add("moe_gather_routes", {buffers.input, scratch.groupedRoutes, scratch.groupedInput},
+            MoeGatherRoutesParams{shape.hiddenSize, shape.routesPerToken(), rows, block},
+            {(rows + block - 1) / block, shape.hiddenSize / 256, 1});
+}
+
 // A resident block's passes on int8 activations (MoeConfig::int8Passes):
 // the chunk's input rows quantized as the dense prefill quantizes them (per
 // row and 64 inputs), their codes and scales gathered by route, the gate into
@@ -392,14 +405,18 @@ void MoE::addRouted(metal::CommandGraph &graph, const MoeBuffers &buffers,
     const bool direct = plan.configuration().ggufTile == MoeGgufTile::Mma && plan.tileRows() == 8 &&
                         shape.gateSoftcap && !shape.sharedSlices && shape.routesPerToken() == 8 &&
                         weights.gate.routed.formatId == GGUF_FMT_NVFP4 && weights.up.routed.formatId == GGUF_FMT_NVFP4;
-    if (!direct) addGather(graph, buffers, plan);
     const auto passes = [&](uint32_t range) {
       addExperts(graph, buffers, weights, weights.slotTable, plan, group, range, direct);
     };
-    if (hot && !direct && !plan.narrow() && hot->takes(layer))
-      hot->add(graph, layer, buffers, weights, plan, passes);
-    else
+    // A step with lanes leaves routes without a grouped row (MoeBuffers).
+    if (hot && !direct && !plan.narrow() && !buffers.lanes && hot->takes(layer)) {
+      hot->add(graph, layer, buffers, weights, plan,
+               [&](bool routes) { routes ? addRouteGather(graph, buffers, plan) : addGather(graph, buffers, plan); },
+               passes);
+    } else {
+      if (!direct) addGather(graph, buffers, plan);
       passes(MOE_TILES_ALL);
+    }
   }
   addCombine(graph, buffers, plan, convolution);
 }

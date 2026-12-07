@@ -433,6 +433,28 @@ kernel void moe_gather_rows(device const bfloat *input [[buffer(0)]],
   }
 }
 
+// The grouped rows moe_gather_rows writes, for a step whose every route has
+// its grouped row, by the grouped routes alone: it reads neither the tiles
+// nor their count, so it runs while the host reorders them
+// (ops::HotExperts). Threadgroup (block, part) copies the part's 256 columns
+// of the block's rows as that kernel copies a tile's.
+kernel void moe_gather_routes(device const bfloat *input [[buffer(0)]],
+                              device const uint *grouped_routes [[buffer(1)]],
+                              device bfloat *grouped_input [[buffer(2)]],
+                              constant MoeGatherRoutesParams &params [[buffer(3)]],
+                              uint2 group [[threadgroup_position_in_grid]],
+                              uint thread_index [[thread_index_in_threadgroup]]) {
+  const uint first_row = group.x * params.block_rows;
+  const uint end_row = min(first_row + params.block_rows, params.rows);
+  const uint column = group.y * 256 + (thread_index % 32) * 8;
+  for (uint row = first_row + thread_index / 32; row < end_row; row += 8) {
+    const uint route = grouped_routes[row];
+    *reinterpret_cast<device uint4 *>(grouped_input + ulong(row) * params.input_size + column) =
+        *reinterpret_cast<device const uint4 *>(input + ulong(route / params.routes_per_row) * params.input_size +
+                                                column);
+  }
+}
+
 // Row `row`'s combined value at `dimension`: its residual plus each route's
 // expert output times its routing weight, in route order, in fp32.
 inline float moe_combine_value(device const bfloat *expert_output, device const uint *route_rows,

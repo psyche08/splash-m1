@@ -211,6 +211,19 @@ struct MoeGatherParams {
 static_assert(sizeof(MoeGatherParams) == 8,
               "MoE gather parameters are 8 bytes on both sides");
 
+// moe_gather_routes: the gather of a step whose every route has its grouped
+// row (a grouping but a verified one's), by the grouped routes alone: the
+// step's `rows` grouped rows in blocks of block_rows, a multiple of 8.
+struct MoeGatherRoutesParams {
+  uint32_t input_size;
+  uint32_t routes_per_row;
+  uint32_t rows;
+  uint32_t block_rows;
+};
+
+static_assert(sizeof(MoeGatherRoutesParams) == 16,
+              "MoE route gather parameters are 16 bytes on both sides");
+
 // The routed experts of a MoE block sit in slots, which chunks hold: the
 // floor chunk, chunk 0, holds the first floor_slots slots, a store size's
 // floor, and each elastic chunk after it chunk_slots slots (the last may hold

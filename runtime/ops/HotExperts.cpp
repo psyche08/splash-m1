@@ -68,23 +68,36 @@ std::vector<HotExpertSpec> parse(std::string_view text) {
 // command's hot layers, summed in fixed storage from the command's first
 // host step to HotExperts::report. A call's parts count once per ANE
 // evaluation, every other part once per hot layer of the command (a step).
-// A hot layer runs GPU buffer A (routing, gather), the classify step, buffer
-// C (the cold passes) beside the evaluate step, the merge step, and buffer E
-// (the replay pass, the combine and the layers' work up to the next hot
-// layer's classify step). Both steps beside C end at the later of the two,
-// the join.
+// A hot layer runs GPU buffer A (routing), buffer G (the gather) beside the
+// classify step, buffer C (the cold passes) beside the evaluate step, the
+// merge step, and buffer E (the replay pass, the combine and the layers' work
+// up to the next hot layer's classify step). Both steps beside C end at the
+// later of the two, the join.
 enum Part : size_t {
-  // From A's GPU end to the runner taking the classify step up, its work,
-  // from its return to C's GPU start, and the three together: the time the
-  // GPU idles around the step.
+  // G's GPU start less A's GPU end, and G from its GPU start to its end.
+  GatherStart,
+  GatherGpu,
+  // From A's GPU end to the runner taking the classify step up, and its
+  // work: both beside G, so neither is time the GPU idles.
   ClassifyPickup,
   ClassifyWork,
+  // The classify step's return less G's GPU end: positive where the step
+  // ended last and the GPU idled for as long (ClassifyLate), else G ended
+  // last and the buffers after the step waited behind it (GatherLate, its
+  // magnitude).
+  ClassifyMargin,
+  ClassifyLate,
+  GatherLate,
+  // From the later of the two to C's GPU start; and the time the GPU idles
+  // around the step: ahead of G, a late step's wait and that restart.
   ClassifyResume,
   ClassifyGap,
-  // From the classify step's return: the GPU end of the buffer that signals
-  // the evaluate step, which holds nothing else and is committed ahead of C,
-  // and the runner taking the evaluate step up. Then the step's work: the
-  // evaluations of the layer's groups.
+  // From the later of the classify step's return and G's GPU end: the GPU
+  // end of the buffer that signals the evaluate step, which holds nothing
+  // else and is committed ahead of C (never negative: the step, which reads
+  // the gathered rows, is signaled after G), and the runner taking the
+  // evaluate step up. Then the step's work: the evaluations of the layer's
+  // groups.
   EvaluateSignal,
   EvaluatePickup,
   EvaluateWork,
@@ -135,8 +148,9 @@ enum Part : size_t {
   Parts
 };
 constexpr std::array<const char *, Parts> partNames = {
-    "classify_pickup", "classify_work", "classify_resume", "classify_gap", "evaluate_signal", "evaluate_pickup",
-    "evaluate_work", "cold_after_signal", "cold_gpu", "margin", "ane_late", "gpu_late", "merge_signal_after_cold",
+    "gather_start", "gather_gpu", "classify_pickup", "classify_work", "classify_margin", "classify_late",
+    "gather_late", "classify_resume", "classify_gap", "evaluate_signal", "evaluate_pickup", "evaluate_work",
+    "cold_after_signal", "cold_gpu", "margin", "ane_late", "gpu_late", "merge_signal_after_cold",
     "merge_pickup_after_cold", "merge_pickup_after_evaluate", "merge_pickup", "merge_work", "merge_copy",
     "merge_print", "merge_resume", "merge_gap", "call_convert_in", "call_submit", "call_engine", "call_wake",
     "call_convert_out", "step_convert_in", "step_submit", "step_engine", "step_wake", "step_convert_out"};
@@ -182,15 +196,21 @@ struct TimingProbe {
   // A hot layer's three round trips, once its command completed.
   void step(const metal::HostStepTiming &classify, const metal::HostStepTiming &evaluate,
             const metal::HostStepTiming &merge) {
+    const double gatherStart = classify.besideStart, gatherEnd = classify.besideEnd;
     const double coldStart = evaluate.besideStart, coldEnd = evaluate.besideEnd;
+    const double classifyMargin = classify.done - gatherEnd, joined = std::max(classify.done, gatherEnd);
     const double margin = evaluate.done - coldEnd;
     const std::lock_guard hold(mutex);
+    add(GatherStart, gatherStart - classify.beforeEnd);
+    add(GatherGpu, gatherEnd - gatherStart);
     add(ClassifyPickup, classify.pickup - classify.beforeEnd);
     add(ClassifyWork, classify.done - classify.pickup);
-    add(ClassifyResume, coldStart - classify.done);
-    add(ClassifyGap, coldStart - classify.beforeEnd);
-    add(EvaluateSignal, evaluate.beforeEnd - classify.done);
-    add(EvaluatePickup, evaluate.pickup - classify.done);
+    add(ClassifyMargin, classifyMargin);
+    add(classifyMargin > 0 ? ClassifyLate : GatherLate, std::abs(classifyMargin));
+    add(ClassifyResume, coldStart - joined);
+    add(ClassifyGap, gatherStart - classify.beforeEnd + coldStart - gatherEnd);
+    add(EvaluateSignal, evaluate.beforeEnd - joined);
+    add(EvaluatePickup, evaluate.pickup - joined);
     add(EvaluateWork, evaluate.done - evaluate.pickup);
     add(ColdAfterSignal, coldStart - evaluate.beforeEnd);
     add(ColdGpu, coldEnd - coldStart);
@@ -474,11 +494,13 @@ uint64_t HotExperts::completedEvaluations() const {
 bool HotExperts::takes(uint32_t layer) const { return impl_->trace || impl_->layers.contains(layer); }
 
 void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffers &buffers,
-                     const BlockMoeWeights &weights, const MoePlan &plan, const std::function<void(uint32_t)> &passes) {
+                     const BlockMoeWeights &weights, const MoePlan &plan, const std::function<void(bool)> &gather,
+                     const std::function<void(uint32_t)> &passes) {
   const auto scratch = buffers.scratch;
   const auto shape = plan.shape();
   const uint32_t maxTiles = plan.maximumTiles();
   if (impl_->trace) {
+    gather(false);
     graph.host([=] {
       auto tiles = static_cast<const MoeTileDescriptor *>(scratch.tileDescriptors.contents());
       auto count = static_cast<const MoeTileCount *>(scratch.tileCount.contents());
@@ -513,6 +535,7 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
       batch->jobs.push_back(Job{&group, spec, {}, {}, false});
   }
   if (batch->jobs.empty()) {
+    gather(false);
     passes(MOE_TILES_ALL);
     return;
   }
@@ -525,8 +548,14 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
     evaluated = [trips](const metal::HostStepTiming &trip) { (*trips)[1] = trip; };
     merged = [trips](const metal::HostStepTiming &trip) { probe.step((*trips)[0], (*trips)[1], trip); };
   }
-  // Phase 1: classify after routing and gather. The GPU row map remains
-  // exactly as the router wrote it. Capacity overflow stays in the cold pass.
+  // Phase 1: classify after routing, beside the gather, so that the GPU works
+  // through the step and the buffers after it mostly queue behind that work:
+  // the GPU idled 0.95 ms around a step it waited for and idles 0.52 ms around
+  // this one (M1 Max, a 3763-token prompt's two chunks, whose gather takes
+  // 0.19 ms). The step reorders the tiles and writes their count's grids,
+  // none of which the gather by the grouped routes uses. The GPU row map
+  // remains exactly as the router wrote it. Capacity overflow stays in the
+  // cold pass.
   graph.host([batch, scratch, maxTiles] {
     auto tiles = static_cast<MoeTileDescriptor *>(scratch.tileDescriptors.contents());
     auto count = static_cast<MoeTileCount *>(scratch.tileCount.contents());
@@ -566,7 +595,7 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
       count->loaded_down_grid[i] = count->down_grid[i];
     }
     count->resident_gate_up_grid[1] = count->resident_down_grid[1] = count->resident;
-  }, classified);
+  }, classified, metal::HostStepGpu::Idle, {}, [&] { gather(true); }, {scratch.tileDescriptors, scratch.tileCount});
   // Write to host-owned rows while Metal reads the same gathered input and
   // computes disjoint experts. Publish only after both branches have joined.
   graph.host(
