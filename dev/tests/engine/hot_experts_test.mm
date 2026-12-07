@@ -54,14 +54,61 @@ NSError *failedBufferError(id command, SEL selector) {
 
 // Why a hot layer's classify step does not run to its end: it throws at a
 // tile count past its plan's, an earlier host step of its command threw, or
-// the command buffer before it failed. None: it runs.
-enum class Cause { None, TileCount, EarlierStep, FailedBuffer };
+// the command buffer before it failed. None: it runs. Or it runs to its end
+// and the layer's evaluate step does not, the buffer that signals that step
+// failed (Evaluate). Or it throws at the mark of a false disarm: every step
+// of layer 0 ran, and a host step of the test's then gave the stage's control
+// another serial ahead of layer 0's merge, which so took its own layer's
+// stage for another step's (Disarmed).
+enum class Cause { None, TileCount, EarlierStep, FailedBuffer, Evaluate, Disarmed };
 // Where layer 1 finds the stage layer 0 left, and which layer's expert
 // outputs are read: layer 1's, the first hot layer of the command after layer
 // 0's (Later) or the layer after layer 0 in one command (Same); or layer 2's,
 // the hot layer after layer 1 in a command of the three with a buffer break
 // after each layer's work, as GPU families 7 and 8 encode a prefill (Broken).
-enum class Place { Later, Same, Broken };
+// Or, in the command after layer 0's, layer 1's rows run as the profile's
+// layer 0 again: the layer index of the step that armed the stage (Again).
+enum class Place { Later, Same, Broken, Again };
+
+// What a classify step throws at a stage a merge marked (ops/HotExperts.cpp),
+// as its command's failure names it.
+constexpr const char *kDisarmedStage =
+    "host step failed: MoE hot stage disarmed by the merge of a layer whose classify step ran";
+
+// The merge of a command's hot layer `index`, counted among its hot layers
+// from 0, or none: it binds the control of its layer's stage last, and its
+// parameters hold the serial of its layer's step.
+const metal::ComputeDispatch *mergeOf(const metal::Command &command, size_t index) {
+  for (const metal::ComputeDispatch &dispatch : command.dispatches)
+    if (dispatch.pipelineName == "moe_merge_rows" && dispatch.buffers.size() == 4 && dispatch.bytes.size() == 1 &&
+        !index--)
+      return &dispatch;
+  return nullptr;
+}
+
+// The command of `graph` with one more host step, ahead of its first merge
+// and after the evaluate step and the cold passes of that merge's layer: it
+// gives the control of the layer's stage a serial no step has. `events`
+// holds the command's steps. No command where the graph has no merge.
+std::optional<metal::Command> withOtherSerial(const metal::CommandGraph &graph, std::vector<metal::EventStep> &events) {
+  const metal::Command command = graph.command();
+  const metal::ComputeDispatch *merge = mergeOf(command, 0);
+  if (!merge)
+    return std::nullopt;
+  const metal::MetalBuffer control = merge->buffers[3].buffer;
+  metal::EventStep step;
+  step.before = static_cast<size_t>(merge - command.dispatches.data());
+  step.kind = metal::EventStep::Kind::Host;
+  step.work = [control] {
+    auto *written = static_cast<MoeHotControl *>(control.contents());
+    written->serial = ~written->serial;
+  };
+  step.writes = {control};
+  events.assign(command.events.begin(), command.events.end());
+  events.insert(std::ranges::find_if(events, [&](const metal::EventStep &later) { return later.before > step.before; }),
+                step);
+  return metal::Command{command.dispatches, events};
+}
 
 // Hot layers of one scratch, and so of one stage, after one that left the
 // stage armed. Layer 0 routes forty rows to expert 0, twenty-four to expert 2
@@ -79,6 +126,18 @@ enum class Place { Later, Same, Broken };
 // expert 6. With no cause every step runs, and the layer read merges its own
 // fifty-six rows, from the marked value: a merge that took its stage for
 // another's would leave them marked.
+// As layer 0 again, layer 1's rows run under the serial of another step and
+// the layer index of the one that armed the stage, with layer 0's one group
+// left, its fused group stopped: a guard by the layer, or by a number that
+// starts again with each graph, would take the stage for the step's own.
+// Where the classify step runs to its end and the evaluate step does not,
+// the stage is the layer's own, with nothing published: the replay passes
+// run every hot tile, from the marked value, and a merge that disarmed them
+// would leave those rows marked.
+// A false disarm of layer 0 leaves its sixty-four hot rows marked in a
+// command that succeeds with its forty rows counted, which the command after
+// it shows (Later): the classify step of layer 1, the next on the stage,
+// throws at the mark and fails its command.
 bool staleStage(const char *library, Cause cause, Place place) {
   metal::MetalBackend gpu(library);
   constexpr uint32_t rows = 73, hidden = 256;
@@ -110,6 +169,8 @@ bool staleStage(const char *library, Cause cause, Place place) {
   };
   const std::array<ops::MoeBuffers, 3> layers{layerBuffers(false), layerBuffers(true), layerBuffers(true)};
   const uint32_t last = place == Place::Broken ? 2 : 1;
+  // Whether layer 0 runs in a command of its own, ahead of the others'.
+  const bool apart = place == Place::Later || place == Place::Again;
   const ops::MoeScratch &scratch = b.moe.scratch;
   const size_t expertElements = scratch.expertOutput.sizeBytes() / 2;
   const size_t groupedElements = size_t(rows) * shape.routesPerToken() * hidden;
@@ -168,7 +229,8 @@ bool staleStage(const char *library, Cause cause, Place place) {
     ops::MoE::addRouting(graph, layers[layer], model.weights, plan);
     if (between)
       graph.host(between);
-    ops::MoE::addRouted(graph, layers[layer], model.weights, plan, nullptr, hot.get(), layer);
+    ops::MoE::addRouted(graph, layers[layer], model.weights, plan, nullptr, hot.get(),
+                       place == Place::Again ? 0 : layer);
     if (place == Place::Broken && layer < last)
       graph.split();
   };
@@ -177,10 +239,25 @@ bool staleStage(const char *library, Cause cause, Place place) {
                                                     &metal::EventStep::kind));
   };
   metal::CommandGraph graph;
-  if (place == Place::Later) {
+  // The steps of the command whose merge is given another serial.
+  std::vector<metal::EventStep> otherSerial;
+  if (apart) {
     metal::CommandGraph before;
     addLayer(before, 0);
-    (void)gpu.submitCommandAsync(before.command()).wait();
+    if (cause == Cause::Disarmed) {
+      // The false disarm shows in nothing the host counts: the command
+      // succeeds with layer 0's forty rows published, and leaves them and
+      // expert 2's twenty-four, neither merged nor replayed, as marked.
+      const auto command = withOtherSerial(before, otherSerial);
+      if (!command)
+        return false;
+      mark();
+      (void)gpu.submitCommandAsync(*command).wait();
+      if (!gpu.healthy() || !read().marked)
+        return false;
+    } else {
+      (void)gpu.submitCommandAsync(before.command()).wait();
+    }
     if (hot->completedRows() != 40 || hot->completedEvaluations() != 1)
       return false;
   } else {
@@ -191,8 +268,10 @@ bool staleStage(const char *library, Cause cause, Place place) {
   // 1's classify step, where it also makes the cause. After the layer's
   // grouping, a tile count past the plan's, which the classify step refuses
   // and no pass beside or after it reads (the cold passes run on the resident
-  // tiles' count and grids); or ahead of its routing, a throw, or nothing,
-  // for the buffer that holds the routing to fail.
+  // tiles' count and grids); or ahead of its routing, a throw, or nothing:
+  // for the buffer that holds the routing to fail, for the one after the
+  // classify step, which signals the evaluate step, to fail, or for the
+  // classify step to find the mark.
   auto *count = static_cast<MoeTileCount *>(scratch.tileCount.contents());
   const uint32_t tooMany = plan.maximumTiles() + 1;
   const uint32_t markedLayer = cause == Cause::None ? last : 1;
@@ -213,14 +292,23 @@ bool staleStage(const char *library, Cause cause, Place place) {
     addLayer(graph, markedLayer);
     if (cause == Cause::FailedBuffer)
       failingSignal = classify;
+    if (cause == Cause::Evaluate)
+      failingSignal = classify + 1;
   }
   for (uint32_t layer = markedLayer + 1; layer <= last; ++layer)
     addLayer(graph, layer);
+  // Layer 0's merge of the command that holds it with the others' is the
+  // command's first.
+  std::optional<metal::Command> command = graph.command();
+  if (cause == Cause::Disarmed && !apart)
+    command = withOtherSerial(graph, otherSerial);
+  if (!command)
+    return false;
   std::string failure;
   {
     id<MTLCommandBuffer> probe = [[MTLCreateSystemDefaultDevice() newCommandQueue] commandBuffer];
     std::optional<test::MethodReplacement> signal, status, error;
-    if (cause == Cause::FailedBuffer) {
+    if (cause == Cause::FailedBuffer || cause == Cause::Evaluate) {
       signal.emplace(probe, @selector(encodeSignalEvent:value:), reinterpret_cast<IMP>(failBeforeHostStep));
       originalSignalEncoding = signal->original;
       status.emplace(probe, @selector(status), reinterpret_cast<IMP>(failedBufferStatus));
@@ -229,7 +317,7 @@ bool staleStage(const char *library, Cause cause, Place place) {
       originalBufferError = error->original;
     }
     try {
-      (void)gpu.submitCommandAsync(graph.command()).wait();
+      (void)gpu.submitCommandAsync(*command).wait();
     } catch (const std::exception &thrown) {
       failure = thrown.what();
     }
@@ -237,9 +325,10 @@ bool staleStage(const char *library, Cause cause, Place place) {
   const bool armed = failingSignal.exchange(0) != 0;
   failedBuffer.store(nullptr);
   const Rows result = read();
-  const char *where = place == Place::Later   ? "the command before"
-                      : place == Place::Same ? "the layer before it"
-                                             : "the layer before it, a buffer break a layer";
+  const char *where = place == Place::Later    ? "the command before"
+                      : place == Place::Same   ? "the layer before it"
+                      : place == Place::Broken ? "the layer before it, a buffer break a layer"
+                                               : "the same layer in the command before";
   if (cause == Cause::None) {
     // Every layer ran. Of the last, expert 2's twenty-four rows and
     // thirty-two of expert 6's are the ANE's, about as far from the GPU's as
@@ -265,25 +354,44 @@ bool staleStage(const char *library, Cause cause, Place place) {
                 "RMS error of %.6f, and %s\n",
                 where, differing, relative,
                 result.marked ? "grouped rows are left as marked" : "no grouped row is left as marked");
+    if (!failure.empty())
+      std::fprintf(stderr, "the command's failure: \"%s\"\n", failure.c_str());
     return failure.empty() && gpu.healthy() && hot->completedRows() == 40 + 56 * uint64_t{last} &&
            hot->completedEvaluations() == 1 + uint64_t{last} && !result.marked && differing == 56 && relative < 0.25 &&
            result.experts == baseline.experts && result.past == baseline.past;
   }
   const char *expected = cause == Cause::TileCount     ? "host step failed: invalid MoE tile count"
                          : cause == Cause::EarlierStep ? "host step failed: test host failure"
+                         : cause == Cause::Disarmed    ? kDisarmedStage
                                                        : "test fault before a signal";
-  const char *why = cause == Cause::TileCount     ? "threw at its tile count"
-                    : cause == Cause::EarlierStep ? "skipped after a step that threw"
-                                                  : "skipped after a failed buffer";
+  const char *why = cause == Cause::TileCount      ? "classify step threw at its tile count"
+                    : cause == Cause::EarlierStep  ? "classify step skipped after a step that threw"
+                    : cause == Cause::FailedBuffer ? "classify step skipped after a failed buffer"
+                    : cause == Cause::Evaluate     ? "evaluate step skipped after a failed buffer, its classify step run"
+                                                   : "classify step threw at the mark of a merge given another serial";
   const bool failed = failure.find(expected) != std::string::npos && !gpu.healthy() && !armed;
   // Layer 0 published its rows and no later layer any.
   const bool published = hot->completedRows() == 40 && hot->completedEvaluations() == 1;
-  std::printf("classify step %s, stage armed by %s: the command %s, the %s expert outputs %s the GPU's\n", why, where,
+  // Where the evaluate step alone did not run, the stage holds what layer
+  // 1's classify step wrote, its serial and nothing published: every hot
+  // tile to replay and no mark, or, after layer 2's merge, none and the mark.
+  bool classified = true;
+  if (cause == Cause::Evaluate) {
+    const metal::ComputeDispatch *merge = mergeOf(graph.command(), apart ? 0 : 1);
+    const auto *control = merge ? static_cast<const MoeHotControl *>(merge->buffers[3].buffer.contents()) : nullptr;
+    classified = control && control->serial == static_cast<const MoeMergeRowsParams *>(merge->bytes[0].data)->serial &&
+                 !control->published &&
+                 (place == Place::Broken ? !control->replay.tiles && control->disarmed
+                                         : control->replay.tiles && !control->disarmed);
+    if (!classified)
+      std::fprintf(stderr, "the stage is not as layer 1's classify step and no evaluate step leave it\n");
+  }
+  std::printf("%s, stage armed by %s: the command %s, the %s expert outputs %s the GPU's\n", why, where,
               failed ? "failed" : "did not fail as expected", place == Place::Broken ? "next hot layer's" : "layer's",
               result == baseline ? "are" : "are not");
   if (!failed)
     std::fprintf(stderr, "the command's failure: \"%s\"\n", failure.c_str());
-  return failed && published && result == baseline;
+  return failed && published && classified && result == baseline;
 }
 
 } // namespace
@@ -578,17 +686,22 @@ int main(int argc, char **argv) {
 
   // Hot layers on the stage another left armed, layer 1's classify step run
   // to its end or not: every case runs, so that one run names each that
-  // fails.
+  // fails. The layer index of the step that armed the stage takes a classify
+  // step that does not run; the false disarm, one that would.
   size_t failed = 0;
   for (const Place place : {Place::Same, Place::Broken})
     failed += !staleStage(argv[1], Cause::None, place);
   for (const Cause cause : {Cause::TileCount, Cause::EarlierStep, Cause::FailedBuffer})
+    for (const Place place : {Place::Later, Place::Same, Place::Broken, Place::Again})
+      failed += !staleStage(argv[1], cause, place);
+  for (const Cause cause : {Cause::Evaluate, Cause::Disarmed})
     for (const Place place : {Place::Later, Place::Same, Place::Broken})
       failed += !staleStage(argv[1], cause, place);
   if (failed) {
-    std::printf("%zu of 11 cases of a hot layer on an armed stage failed\n", failed);
+    std::printf("%zu of 20 cases of a hot layer on an armed stage failed\n", failed);
     return 1;
   }
-  std::puts("a hot layer whose classify step did not run merges and replays nothing of the stage it finds");
+  std::puts("a hot layer whose classify step did not run merges and replays nothing of the stage it finds, and one "
+            "after a merge that refused its own layer's stage fails its command");
   return 0;
 }

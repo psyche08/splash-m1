@@ -43,7 +43,10 @@ public:
   // which knows by a serial that the layer's step did not write what it is
   // handed, moves no row and leaves the replay none: the layer's expert
   // outputs are the GPU's own, whatever the hot layer before it left
-  // (HotExperts.cpp).
+  // (HotExperts.cpp). A merge that did so to what its own layer's partition
+  // wrote would leave that layer's hot tiles to no one: it marks what it
+  // refused, and the next partition's step on the scratch throws at the
+  // mark, which fails its command.
   // The backend's runner spins for the partition's host step through the
   // GPU's work from one hot layer to the next: a core is busy while a command
   // with hot layers runs. The spin assumes a free performance core. On a

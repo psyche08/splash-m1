@@ -233,13 +233,18 @@ static_assert(sizeof(MoeGatherRoutesParams) == 16,
 // tiles from the replay and publishes their rows. moe_merge_rows, the first
 // dispatch of that buffer, knows a control another step left by its serial,
 // which only a classify step that ran to its end makes the layer's: it then
-// moves no row and leaves the replay passes nothing to dispatch (tiles and
-// the grids' y at 0), the only words of the control the GPU writes.
+// moves no row, leaves the replay passes nothing to dispatch (tiles and the
+// grids' y at 0) and marks the control disarmed: the only words the GPU
+// writes of the control, or of anything else the steps hand that buffer. No
+// kernel reads the mark. It is the host's: the classify step that next writes
+// the control reads it first, and one it finds is a merge's that took the
+// control its own layer's classify step wrote for another step's
+// (HotExperts::add).
 struct MoeHotControl {
   struct MoeTileCount replay;
   uint64_t serial;
   uint32_t published;
-  uint32_t reserved;
+  uint32_t disarmed;
 };
 
 static_assert(sizeof(MoeHotControl) == 96,

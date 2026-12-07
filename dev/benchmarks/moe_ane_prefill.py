@@ -9,9 +9,14 @@ during it, the engine's /status prefill counters before and after, and the
 CPU time the engine process used through it (engine_cpu, from ps, where the
 one engine process is found).
 
-Each row is checked: nothing cached, the ANE counters its mode expects and the
-timing lines its session asked for, in which no evaluate step may start before
-the gather beside its layer's classify step ended. These decide the exit code.
+Each row is checked: nothing cached, the engine the server started with still
+the one that answers (after a command that failed the server starts another
+engine and runs the request again, and answers it: only what the failed run
+and the new engine's warmup logged tells its counters from any other's, and
+nothing the counters of the requests after it), the ANE counters its mode
+expects and the timing lines its session asked for, in which no evaluate step
+may start before the gather beside its layer's classify step ended. These
+decide the exit code.
 Whether the answer holds a standalone 42 is kept per row (answer_42) and
 counted in the summary, but decides nothing: twelve output tokens at times end
 before the number, after a prefill that was fine.
@@ -281,6 +286,12 @@ def checks_for(row: dict, mode: str, expected: dict, timed: bool) -> dict:
     c = row["counters"]
     checks = {
         "cached_zero": row["cached"] == 0,
+        # An engine that failed a command, as a hot layer's classify step
+        # does at a stage a merge refused (runtime/ops/HotExperts.cpp), exits,
+        # and the server runs the request again on the next one. The count is
+        # the session's, the warmup's restarts with it; a /status that did not
+        # answer leaves it unknown, as it does the batches below.
+        "no_engine_restart": row["status_after"].get("engine_restarts") in (None, 0),
         "no_exceptions": not c["exception_lines"],
         "no_using_gpu": not c["using_gpu_lines"],
         "no_ane_resources_absent": not c["no_ane_resources_lines"],
@@ -341,7 +352,9 @@ def find_key(value, key):
 def status_snapshot(status) -> dict:
     """Engine prefill counters from /status (runtime/engine/Status.cpp):
     model_timing.prefill.{total,last}_{gpu,wall}_ms (model lifetime, includes
-    warmup) and the request metrics' prefill_* fields."""
+    warmup) and the request metrics' prefill_* fields; and the server's count
+    of the engines it started after the first (server/backend.py,
+    transport.restarts)."""
     if status is None:
         return {}
     snap = {}
@@ -358,6 +371,9 @@ def status_snapshot(status) -> dict:
         v = find_key(status, k)
         if isinstance(v, (int, float)):
             snap[f"scheduler_{k}"] = v
+    transport = status.get("transport") if isinstance(status, dict) else None
+    if isinstance(transport, dict) and isinstance(transport.get("restarts"), int):
+        snap["engine_restarts"] = transport["restarts"]
     return snap
 
 

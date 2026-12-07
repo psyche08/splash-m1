@@ -662,25 +662,59 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
   // failing command was before the GPU merged. The same holds for each later
   // hot layer of that command, none of whose classify steps runs.
   //
-  // That zeroing is the GPU's only write of memory the host steps write, and
-  // nothing but a failing command makes it. It is ordered against them as
-  // the merge's reads are. The merge's buffer is committed once the layer's
-  // evaluate step returned or was skipped, its classify step before it, on
-  // the runner's one thread (metal::HostSteps::commitAfter): neither runs
-  // beside or after it. The next step that writes the stage, the classify
-  // step of the next hot layer on the scratch, runs at the signal that ends
-  // the buffer before it, this one or one committed after it on the same
-  // queue, and in the failing command not at all; a later command takes the
-  // backend only once this one completed, and an unhealthy backend takes
-  // none. No dispatch beside a step binds the stage, which the steps' write
-  // lists have the backend check. And the merge never disarms a stage its
-  // own layer's classify step wrote: that step's last write is the control
-  // with the serial, and nothing else writes the serial. A graph's serials
-  // are its own for one run: a graph submitted again would find, where a
-  // classify step of it did not run, the stage its run before left under
-  // the same serial. No caller submits a graph twice.
+  // That zeroing, with the mark beside it (below), is the GPU's only write
+  // of the stage, and nothing but a failing command makes it. It is ordered
+  // against the host steps as the merge's reads are. The merge's buffer is
+  // committed once the layer's evaluate step returned or was skipped, its
+  // classify step before it, on the runner's one thread
+  // (metal::HostSteps::commitAfter): neither runs beside or after it. The
+  // next step that writes the stage, the classify step of the next hot layer
+  // on the scratch, runs at the signal that ends the buffer before it, this
+  // one or one committed after it on the same queue, and in the failing
+  // command not at all; a later command takes the backend only once this one
+  // completed, and an unhealthy backend takes none. No dispatch beside a
+  // step binds the stage, which the steps' write lists have the backend
+  // check.
+  //
+  // And the merge never disarms a stage its own layer's classify step wrote:
+  // that step's last write is the control with the serial, and nothing else
+  // writes the serial. Were it ever to, the host would count nothing amiss.
+  // The layer's hot tiles would be neither merged nor replayed, their
+  // grouped rows left as the layer before wrote them, while the evaluate
+  // step, which counts its rows before the GPU decides, had them published:
+  // the calls, the rows and the fallbacks of a prefill that went well. So
+  // the merge that disarms also marks the control (MoeHotControl::disarmed),
+  // and the classify step that next writes the stage reads the mark first,
+  // one load, and throws on it: its command fails, and the engine with it,
+  // rather than go on from another layer's rows. A mark that step finds is
+  // no failing command's. A failing command's disarm leaves the mark as
+  // well, where no step reads it: once a classify step did not run to its
+  // end no later step of its command runs, and the command's failure leaves
+  // the backend unhealthy, which takes no other (under dispatch profiling a
+  // command ends at the step that threw, ahead of its merge). So a classify
+  // step that runs follows, in its command and in every one before it, only
+  // merges whose own layer's classify step ran to its end, and a mark is one
+  // of theirs. The run again of a prefill command whose Neural Engine FFN
+  // failed (Runtime::prefillAsync) follows a command that succeeded. And a
+  // stage begins without a mark: Metal fills a new buffer with zeros, and
+  // the backend makes every buffer anew. One false disarm no step sees: that
+  // of the last hot layer to run on a stage, which no classify step follows.
+  //
+  // A graph's serials are its own for one run. Submitted again, a graph
+  // whose run fails before any classify step on a stage ran would find the
+  // stage as its run before left it, under the serial of its last hot layer
+  // on that stage: that layer alone would find its own serial, and take what
+  // the run before staged for it as this run's; every hot layer before it
+  // finds the last one's serial and disarms. No caller submits a graph
+  // twice: a prefill command builds its graph anew, as does its run again. A
+  // cache of prefill graphs would reopen this.
   const uint64_t serial = ++impl_->serial;
   graph.host([batch, scratch, stage, maxTiles, stagedRows, serial] {
+    // The mark of a merge that took its own layer's stage for another
+    // step's (above), which this step would write over.
+    auto *const left = static_cast<MoeHotControl *>(stage.control.contents());
+    if (left->disarmed)
+      throw std::runtime_error("MoE hot stage disarmed by the merge of a layer whose classify step ran");
     auto tiles = static_cast<MoeTileDescriptor *>(scratch.tileDescriptors.contents());
     auto count = static_cast<MoeTileCount *>(scratch.tileCount.contents());
     if (count->tiles > maxTiles)
@@ -732,7 +766,7 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
     }
     control.replay.gate_up_grid[1] = control.replay.down_grid[1] = control.replay.tiles;
     control.serial = serial;
-    *static_cast<MoeHotControl *>(stage.control.contents()) = control;
+    *left = control;
   }, classified, metal::HostStepGpu::Idle, {}, [&] { gather(true); },
              {scratch.tileDescriptors, scratch.tileCount, stage.routes, stage.tiles, stage.control},
              kClassifyPickupSpin);

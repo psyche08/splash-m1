@@ -462,10 +462,11 @@ kernel void moe_gather_routes(device const bfloat *input [[buffer(0)]],
 // (MoeHotControl). A control of another serial is one the layer's classify
 // step did not write, with the routes and the tiles of the step that did: the
 // kernel then moves no row, and its first thread leaves the replay passes
-// after it, whose grids are read as each starts, nothing to dispatch. It
-// writes no word of the control that a thread of it reads. Threadgroup
-// (block, part) copies the part's 256 columns of the block's rows as
-// moe_gather_routes copies a block's.
+// after it, whose grids are read as each starts, nothing to dispatch, and
+// marks the control disarmed, for the host step that next writes it. It
+// writes no word of the control that a thread of it reads, and the mark none
+// that any kernel reads. Threadgroup (block, part) copies the part's 256
+// columns of the block's rows as moe_gather_routes copies a block's.
 kernel void moe_merge_rows(device const bfloat *staged [[buffer(0)]],
                            device const uint *grouped_rows [[buffer(1)]],
                            device bfloat *expert_output [[buffer(2)]],
@@ -478,6 +479,7 @@ kernel void moe_merge_rows(device const bfloat *staged [[buffer(0)]],
       control->replay.tiles = 0;
       control->replay.gate_up_grid[1] = 0;
       control->replay.down_grid[1] = 0;
+      control->disarmed = 1;
     }
     return;
   }
