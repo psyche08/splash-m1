@@ -1,4 +1,5 @@
 # MoE hot experts on the ANE: prefill on an M1 Max
+中文版：[moe-ane-prefill.zh-CN.md](moe-ane-prefill.zh-CN.md)
 
 `--moe-ane-experts` moves a fixed set of hot experts of Qwen4-35B-A3B to the
 ANE during prefill; the GPU runs every other (cold) expert beside it. `serial`
