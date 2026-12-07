@@ -5,7 +5,9 @@ Runs an ordered plan of server sessions, one at a time. Each session starts a
 fresh `python -m server.server` (its own process group, cwd = the tree that
 owns the binary), sends a warmup prompt and three holdout prompts, and reads
 for every request the response timings, the slice of the server log written
-during it, and the engine's /status prefill counters before and after.
+during it, the engine's /status prefill counters before and after, and the
+CPU time the engine process used through it (engine_cpu, from ps, where the
+one engine process is found).
 
 Each row is checked: nothing cached, the ANE counters its mode expects and the
 timing lines its session asked for, in which no evaluate step may start before
@@ -23,6 +25,9 @@ SPLASH_MOE_ANE_TIMING=1 the engine writes one moe-ane-timing line per prefill
 command (runtime/ops/HotExperts.cpp), which each row keeps and sums per
 prompt; the summary gives every part per prompt and per layer or call, and
 reconciles each hot mode's wall time with the GPU-only sessions of its tree.
+With 2 a tree that merges the ANE's rows on the GPU also runs that merge in a
+command buffer of its own and times it (merge_gpu): one more buffer per hot
+layer, so such a session's wall and idle times are not its tree's.
 
 Standard library only. Paths are taken as arguments (~ is expanded) and the
 home directory is written as ~ in everything stored.
@@ -288,7 +293,7 @@ def checks_for(row: dict, mode: str, expected: dict, timed: bool) -> dict:
     if t is not None and mode != "gpu":
         parts = t["parts"]
         checks["timing_layers"] = all(parts.get(k, {}).get("count") == expected["hot_layers"]
-                                      for k in ("margin", "merge_gap", "merge_copy", "step_engine"))
+                                      for k in ("margin", "merge_gap", "step_engine"))
         checks["timing_calls"] = parts.get("call_engine", {}).get("count") == expected["ane_hardware_calls"]
         # The evaluate step reads on the CPU the rows the gather beside the
         # classify step wrote, and nothing but the order of the queue's
@@ -492,12 +497,47 @@ def engine_pids(binary: Path) -> list[int]:
     return [int(p) for p in out.split() if p.isdigit() and int(p) != os.getpid()]
 
 
+def cpu_seconds(text: str) -> float | None:
+    """A ps CPU time, [[dd-]hh:]mm:ss.cc, in seconds."""
+    try:
+        days, _, clock = text.rpartition("-")
+        seconds = 0.0
+        for part in clock.split(":"):
+            seconds = seconds * 60 + float(part)
+        return int(days or 0) * 86400 + seconds
+    except ValueError:
+        return None
+
+
+def engine_cpu(binary: Path) -> dict | None:
+    """The user and system CPU time the engine of `binary` has used so far, in
+    seconds, as ps gives them to a hundredth: of the process that runs the
+    binary, not of the server, whose arguments name it. None unless there is
+    one such process."""
+    found = []
+    for pid in engine_pids(binary):
+        fields = run(["ps", "-o", "utime=,stime=,args=", "-p", str(pid)]).split(None, 2)
+        if len(fields) == 3 and (fields[2] + " ").startswith(str(binary) + " "):
+            found.append(dict(pid=pid, user_s=cpu_seconds(fields[0]), system_s=cpu_seconds(fields[1])))
+    if len(found) != 1 or None in found[0].values():
+        return None
+    return found[0]
+
+
+def cpu_delta(before: dict | None, after: dict | None) -> dict | None:
+    """The CPU time one engine process used between two readings."""
+    if not before or not after or before["pid"] != after["pid"]:
+        return None
+    user, system = after["user_s"] - before["user_s"], after["system_s"] - before["system_s"]
+    return dict(pid=after["pid"], user_s=round(user, 2), system_s=round(system, 2), total_s=round(user + system, 2))
+
+
 class Session:
     def __init__(self, args, name: str, tree: str, mode: str, own_env: dict, profile: str, round_index: int):
         self.args, self.name, self.tree, self.mode, self.round = args, name, tree, mode, round_index
         self.own_env = own_env
         self.env = {**args.engine_env, **own_env}
-        self.timed = self.env.get(TIMING_ENV) == "1"
+        self.timed = self.env.get(TIMING_ENV) in ("1", "2")
         self.root = args.trees[tree]
         self.binary = self.root / "build/splash"
         self.key = secrets.token_hex(16)
@@ -582,9 +622,11 @@ class Session:
                 "temperature": 0, "max_tokens": 12, "chat_template_kwargs": {"enable_thinking": False}}
         before = status_snapshot(self.status())
         offset = self.log_path.stat().st_size
+        cpu_before = engine_cpu(self.binary)
         t0 = time.monotonic()
         response = self.http("/v1/chat/completions", body)
         elapsed = time.monotonic() - t0
+        cpu = cpu_delta(cpu_before, engine_cpu(self.binary))
         time.sleep(0.3)  # let the engine's stderr reach the log
         after = status_snapshot(self.status())
         excerpt = self.log_path.read_bytes()[offset:].decode(errors="replace")
@@ -595,7 +637,7 @@ class Session:
             session=self.name, tree=self.tree, mode=self.mode, round=self.round, label=label,
             tokens=tokens, seconds=(timings.get("prompt_ms") or 0) / 1000, prefill_ms=timings.get("prompt_ms"),
             pps=timings.get("prompt_per_second"), cached=timings.get("cache_n"), answer=answer,
-            request_wall_seconds=round(elapsed, 3), timings=timings,
+            request_wall_seconds=round(elapsed, 3), engine_cpu=cpu, timings=timings,
             status_before=before, status_after=after, status=status_delta(before, after),
             counters=parse_slice(excerpt, self.mode), log_slice=excerpt,
         )
@@ -610,6 +652,8 @@ class Session:
         log(f"{self.name} {label}: tokens={tokens} s={row['seconds']:.3f} pps={row['pps']:.1f} cached={row['cached']} "
             f"calls={c['ane_hardware_calls']} rows={c['ane_rows']} fallback={c['fallback_events']} "
             f"status={row['status']} pass={row['pass']} answer_42={row['answer_42']} answer={answer!r}"
+            + (f" engine cpu: {cpu['total_s']:.2f} s (user {cpu['user_s']:.2f}, system {cpu['system_s']:.2f})"
+               if cpu else "")
             + (f" timing: wall={t['wall_ms']:.1f} buffers={t['buffers_ms']:.1f} idle={t['idle_ms']:.1f} ms"
                if t else ""))
         return row
@@ -707,8 +751,9 @@ def reconcile(by_mode: dict) -> list[dict]:
     ms per prompt. The wall difference is the difference of the buffers' GPU
     time (negative: GPU time the hot path saves) plus the difference of the
     time no buffer ran, which the hot layers' two idle gaps should explain:
-    around the classify step and around the merge step, the latter counting
-    the positive margins (the ANE side ending after the cold passes)."""
+    around the classify step and from the cold passes' end to the start of the
+    buffer after them (the merge), the latter counting the positive margins
+    (the ANE side ending after the cold passes)."""
     result = []
     for key, group in by_mode.items():
         hot = group.get("timing")
@@ -759,6 +804,7 @@ def summarize(sessions) -> dict:
         pooled = session_pps(rows)
         gpu = [r["status"].get("prefill_gpu_ms_delta") for r in rows]
         wall = [r["status"].get("prefill_wall_ms_delta") for r in rows]
+        cpu = [r.get("engine_cpu") or {} for r in rows]
         by_mode[key] = dict(
             tree=group[0]["tree"], mode=group[0]["mode"], own_env=group[0]["own_engine_env"],
             sessions=[s["name"] for s in group], rows=len(rows), pooled_pps=pooled,
@@ -766,6 +812,9 @@ def summarize(sessions) -> dict:
             session_pps_range=(max(pps) - min(pps)) if pps else None,
             session_pps_range_pct=((max(pps) - min(pps)) / pooled * 100) if pps and pooled else None,
             status_prefill_gpu_ms=describe(gpu), status_prefill_wall_ms=describe(wall),
+            # Per request, of the rows whose engine process was read: the CPU
+            # time it used from the request's start to its answer.
+            engine_cpu_s={k: describe([c.get(f"{k}_s") for c in cpu]) for k in ("total", "user", "system")},
             session_prefill_ms={s["name"]: statistics.fmean(r["prefill_ms"] for r in s["rows"]) for s in group},
             timing=summarize_timing(rows),
             all_checks_pass=all(r["pass"] for r in rows),
