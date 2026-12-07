@@ -1,5 +1,5 @@
 {
- "note": "Headline numbers of dev/benchmarks/moe-ane-prefill.md, computed from the full local result files (sha256 below).",
+ "note": "Headline numbers of dev/benchmarks/moe-ane-prefill.md, computed from the full local result files (sha256 under full_files). Sections A to E and hardened_check are the morning's round; H to M the afternoon's (merge on the GPU, pickup spin, formal comparison, confirm).",
  "machine": "Apple M1 Max, 32 GPU cores, 64 GB, GPU family Apple7, macOS 27.2.1, AC power",
  "protocol": {
   "model": "omlx/Qwen4-35B-A3B-oQ4e-mtp-dccbbf48",
@@ -449,6 +449,1999 @@
   },
   "all_checks_pass": true
  },
+ "H_merge_alone": {
+  "what": "design M: the evaluate step publishes the ANE rows to a stage and moe_merge_rows merges them on the GPU at the head of the buffer after it; the merge host step is gone. Uncommitted on a8c95564, timing on.",
+  "trees": {
+   "prev": {
+    "head": "ba7ea996",
+    "binary_sha256": "42cbdd91e105450e10e9c634355f9bde2a961289ab0bb1f06e68a351a8b78c70",
+    "dirty": false
+   },
+   "exp": {
+    "head": "a8c95564",
+    "binary_sha256": "8593c49ff7989660619bffe18f90d2b092938663f8719497ed430bba71a6b00e",
+    "dirty": true
+   }
+  },
+  "sessions": {
+   "p1": {
+    "tree": "prev",
+    "mode": "group3",
+    "prefill_ms": [
+     3991.6,
+     3992.5,
+     3988.6
+    ],
+    "pps": 942.98,
+    "wall_ms": 3977.41,
+    "gpu_busy_ms": 3927.77,
+    "gpu_idle_ms": 48.05,
+    "gpu_idle_ms_rows": [
+     48.4,
+     47.3,
+     48.4
+    ],
+    "classify_gap_ms": 15.43,
+    "merge_gap_ms": 30.68
+   },
+   "e1": {
+    "tree": "exp",
+    "mode": "group3",
+    "prefill_ms": [
+     4040.4,
+     4064.7,
+     4081.2
+    ],
+    "pps": 926.45,
+    "wall_ms": 4052.4,
+    "gpu_busy_ms": 3929.07,
+    "gpu_idle_ms": 121.34,
+    "gpu_idle_ms_rows": [
+     100.6,
+     116.7,
+     146.7
+    ],
+    "classify_gap_ms": 110.86,
+    "merge_gap_ms": 7.97
+   },
+   "e2": {
+    "tree": "exp",
+    "mode": "group3",
+    "prefill_ms": [
+     4061.2,
+     4037.6,
+     4014.4
+    ],
+    "pps": 932.04,
+    "wall_ms": 4022.82,
+    "gpu_busy_ms": 3925.38,
+    "gpu_idle_ms": 95.58,
+    "gpu_idle_ms_rows": [
+     123.3,
+     81.8,
+     81.6
+    ],
+    "classify_gap_ms": 87.24,
+    "merge_gap_ms": 5.83
+   },
+   "p2": {
+    "tree": "prev",
+    "mode": "group3",
+    "prefill_ms": [
+     3985.8,
+     3998.5,
+     3992.5
+    ],
+    "pps": 942.66,
+    "wall_ms": 3978.69,
+    "gpu_busy_ms": 3929.91,
+    "gpu_idle_ms": 47.5,
+    "gpu_idle_ms_rows": [
+     47.3,
+     47.6,
+     47.6
+    ],
+    "classify_gap_ms": 14.75,
+    "merge_gap_ms": 30.61
+   },
+   "e3": {
+    "tree": "exp",
+    "mode": "group3",
+    "prefill_ms": [
+     4070.7,
+     4014.8,
+     4017.1
+    ],
+    "pps": 932.86,
+    "wall_ms": 4018.36,
+    "gpu_busy_ms": 3928.42,
+    "gpu_idle_ms": 87.78,
+    "gpu_idle_ms_rows": [
+     132.1,
+     66.4,
+     64.9
+    ],
+    "classify_gap_ms": 78.88,
+    "merge_gap_ms": 6.47
+   },
+   "p3": {
+    "tree": "prev",
+    "mode": "group3",
+    "prefill_ms": [
+     3985.0,
+     3988.3,
+     3985.8
+    ],
+    "pps": 944.05,
+    "wall_ms": 3975.42,
+    "gpu_busy_ms": 3924.9,
+    "gpu_idle_ms": 49.04,
+    "gpu_idle_ms_rows": [
+     48.6,
+     50.8,
+     47.7
+    ],
+    "classify_gap_ms": 16.26,
+    "merge_gap_ms": 30.76
+   },
+   "gpu-e": {
+    "tree": "exp",
+    "mode": "gpu",
+    "prefill_ms": [
+     3967.4,
+     3975.3,
+     3962.1
+    ],
+    "pps": 948.35,
+    "wall_ms": 3955.64,
+    "gpu_busy_ms": 3950.48,
+    "gpu_idle_ms": 3.63,
+    "gpu_idle_ms_rows": [
+     3.6,
+     3.7,
+     3.6
+    ]
+   },
+   "e-split": {
+    "tree": "exp",
+    "mode": "group3",
+    "prefill_ms": [
+     4016.7,
+     4051.8,
+     4019.9
+    ],
+    "pps": 933.95,
+    "wall_ms": 4017.48,
+    "gpu_busy_ms": 3932.44,
+    "gpu_idle_ms": 83.8,
+    "gpu_idle_ms_rows": [
+     75.7,
+     103.6,
+     72.1
+    ],
+    "classify_gap_ms": 75.42,
+    "merge_gap_ms": 5.17
+   }
+  },
+  "groups": {
+   "prev:group3:SPLASH_MOE_ANE_TIMING=1": {
+    "sessions": [
+     "p1",
+     "p2",
+     "p3"
+    ],
+    "rows": 9,
+    "pooled_pps": 943.23,
+    "prefill_ms_mean": 3989.8,
+    "prefill_ms_stdev": 4.4,
+    "session_pps_range_pct": 0.15,
+    "wall_ms": 3977.2,
+    "gpu_busy_ms": 3927.5,
+    "gpu_idle_ms": 48.2,
+    "classify_gap_ms": 15.48,
+    "merge_gap_ms": 30.68
+   },
+   "exp:group3:SPLASH_MOE_ANE_TIMING=1": {
+    "sessions": [
+     "e1",
+     "e2",
+     "e3"
+    ],
+    "rows": 9,
+    "pooled_pps": 930.44,
+    "prefill_ms_mean": 4044.7,
+    "prefill_ms_stdev": 25.8,
+    "session_pps_range_pct": 0.69,
+    "wall_ms": 4031.2,
+    "gpu_busy_ms": 3927.6,
+    "gpu_idle_ms": 101.6,
+    "classify_gap_ms": 92.33,
+    "merge_gap_ms": 6.75
+   },
+   "exp:gpu:SPLASH_MOE_ANE_TIMING=1": {
+    "sessions": [
+     "gpu-e"
+    ],
+    "rows": 3,
+    "pooled_pps": 948.35,
+    "prefill_ms_mean": 3968.3,
+    "prefill_ms_stdev": 6.6,
+    "session_pps_range_pct": 0.0,
+    "wall_ms": 3955.6,
+    "gpu_busy_ms": 3950.5,
+    "gpu_idle_ms": 3.6
+   },
+   "exp:group3:SPLASH_MOE_ANE_TIMING=2": {
+    "sessions": [
+     "e-split"
+    ],
+    "rows": 3,
+    "pooled_pps": 933.95,
+    "prefill_ms_mean": 4029.5,
+    "prefill_ms_stdev": 19.4,
+    "session_pps_range_pct": 0.0,
+    "wall_ms": 4017.5,
+    "gpu_busy_ms": 3932.4,
+    "gpu_idle_ms": 83.8,
+    "classify_gap_ms": 75.42,
+    "merge_gap_ms": 5.17
+   }
+  },
+  "reconciliation_vs_gpu_only": {
+   "hot": "exp:group3:SPLASH_MOE_ANE_TIMING=1",
+   "gpu": "exp:gpu:SPLASH_MOE_ANE_TIMING=1",
+   "gpu_time_saved_ms": 22.86,
+   "classify_gap_ms": 92.33,
+   "merge_gap_ms": 6.75,
+   "ane_late_ms": 2.65,
+   "hot_gaps_ms": 99.08,
+   "explained_ms": 76.22,
+   "unexplained_ms": -0.67,
+   "idle_not_in_gaps_ms": -1.15
+  },
+  "diagnostic_spin_60_ms_every_host_step": {
+   "trees": {
+    "prev": {
+     "head": "ba7ea996",
+     "binary_sha256": "42cbdd91e105450e10e9c634355f9bde2a961289ab0bb1f06e68a351a8b78c70",
+     "dirty": false
+    },
+    "exp": {
+     "head": "a8c95564",
+     "binary_sha256": "8153b88ebe3ceb3143ff2f2111bd0a1df003a2c76b746a9ac752a9eb60ec1024",
+     "dirty": true
+    }
+   },
+   "sessions": {
+    "p4": {
+     "tree": "prev",
+     "mode": "group3",
+     "prefill_ms": [
+      3979.9,
+      3998.4,
+      3980.8
+     ],
+     "pps": 944.05,
+     "wall_ms": 3978.56,
+     "gpu_busy_ms": 3925.99,
+     "gpu_idle_ms": 51.08,
+     "gpu_idle_ms_rows": [
+      47.4,
+      59.0,
+      46.8
+     ],
+     "classify_gap_ms": 18.61,
+     "merge_gap_ms": 30.89
+    },
+    "d1": {
+     "tree": "exp",
+     "mode": "group3",
+     "prefill_ms": [
+      3956.8,
+      3954.5,
+      3963.1
+     ],
+     "pps": 950.79,
+     "wall_ms": 3948.74,
+     "gpu_busy_ms": 3929.25,
+     "gpu_idle_ms": 18.15,
+     "gpu_idle_ms_rows": [
+      18.1,
+      18.5,
+      17.9
+     ],
+     "classify_gap_ms": 11.75,
+     "merge_gap_ms": 3.3
+    },
+    "d2": {
+     "tree": "exp",
+     "mode": "group3",
+     "prefill_ms": [
+      3961.8,
+      3956.9,
+      3958.4
+     ],
+     "pps": 950.57,
+     "wall_ms": 3950.89,
+     "gpu_busy_ms": 3930.5,
+     "gpu_idle_ms": 18.96,
+     "gpu_idle_ms_rows": [
+      19.5,
+      18.5,
+      19.0
+     ],
+     "classify_gap_ms": 12.42,
+     "merge_gap_ms": 3.48
+    },
+    "p5": {
+     "tree": "prev",
+     "mode": "group3",
+     "prefill_ms": [
+      3980.3,
+      3988.0,
+      3983.5
+     ],
+     "pps": 944.63,
+     "wall_ms": 3973.75,
+     "gpu_busy_ms": 3924.26,
+     "gpu_idle_ms": 48.12,
+     "gpu_idle_ms_rows": [
+      47.5,
+      48.7,
+      48.1
+     ],
+     "classify_gap_ms": 14.95,
+     "merge_gap_ms": 31.02
+    }
+   },
+   "groups": {
+    "prev:group3:SPLASH_MOE_ANE_TIMING=1": {
+     "sessions": [
+      "p4",
+      "p5"
+     ],
+     "rows": 6,
+     "pooled_pps": 944.34,
+     "prefill_ms_mean": 3985.2,
+     "prefill_ms_stdev": 7.2,
+     "session_pps_range_pct": 0.06,
+     "wall_ms": 3976.2,
+     "gpu_busy_ms": 3925.1,
+     "gpu_idle_ms": 49.6,
+     "classify_gap_ms": 16.78,
+     "merge_gap_ms": 30.95
+    },
+    "exp:group3:SPLASH_MOE_ANE_TIMING=1": {
+     "sessions": [
+      "d1",
+      "d2"
+     ],
+     "rows": 6,
+     "pooled_pps": 950.68,
+     "prefill_ms_mean": 3958.6,
+     "prefill_ms_stdev": 3.3,
+     "session_pps_range_pct": 0.02,
+     "wall_ms": 3949.8,
+     "gpu_busy_ms": 3929.9,
+     "gpu_idle_ms": 18.6,
+     "classify_gap_ms": 12.08,
+     "merge_gap_ms": 3.39
+    }
+   },
+   "note": "not kept; the GPU-only reference of that hour is merge-probe.json gpu-e (3955.6 ms wall)"
+  },
+  "all_checks_pass": [
+   true,
+   true
+  ]
+ },
+ "I_merge_hint_probe": {
+  "round1": {
+   "trees": {
+    "prev": {
+     "head": "ba7ea996",
+     "binary_sha256": "42cbdd91e105450e10e9c634355f9bde2a961289ab0bb1f06e68a351a8b78c70",
+     "dirty": false
+    },
+    "exp": {
+     "head": "3ca415cd",
+     "binary_sha256": "b57230bee465a9b7bebdbe3224e30bbeb240837e647b0aab765f07a5bfabc990",
+     "dirty": true
+    }
+   },
+   "sessions": {
+    "p1": {
+     "tree": "prev",
+     "mode": "group3",
+     "prefill_ms": [
+      3967.1,
+      4028.9,
+      3963.4
+     ],
+     "pps": 944.03,
+     "wall_ms": 3976.43,
+     "gpu_busy_ms": 3903.97,
+     "gpu_idle_ms": 70.43,
+     "gpu_idle_ms_rows": [
+      54.2,
+      108.6,
+      48.5
+     ],
+     "classify_gap_ms": 28.47,
+     "merge_gap_ms": 40.4,
+     "engine_cpu_s": 1.17
+    },
+    "e1": {
+     "tree": "exp",
+     "mode": "group3",
+     "prefill_ms": [
+      4110.8,
+      3984.5,
+      4024.7
+     ],
+     "pps": 931.52,
+     "wall_ms": 4028.78,
+     "gpu_busy_ms": 3996.61,
+     "gpu_idle_ms": 29.02,
+     "gpu_idle_ms_rows": [
+      36.2,
+      31.4,
+      19.4
+     ],
+     "classify_gap_ms": 22.65,
+     "merge_gap_ms": 3.52,
+     "engine_cpu_s": 3.72
+    },
+    "e2": {
+     "tree": "exp",
+     "mode": "group3",
+     "prefill_ms": [
+      3971.5,
+      3966.9,
+      3956.4
+     ],
+     "pps": 949.16,
+     "wall_ms": 3956.61,
+     "gpu_busy_ms": 3928.24,
+     "gpu_idle_ms": 27.0,
+     "gpu_idle_ms_rows": [
+      34.0,
+      26.9,
+      20.1
+     ],
+     "classify_gap_ms": 19.51,
+     "merge_gap_ms": 4.57,
+     "engine_cpu_s": 3.68
+    },
+    "p2": {
+     "tree": "prev",
+     "mode": "group3",
+     "prefill_ms": [
+      3999.1,
+      4065.8,
+      3986.4
+     ],
+     "pps": 936.82,
+     "wall_ms": 4009.94,
+     "gpu_busy_ms": 3936.02,
+     "gpu_idle_ms": 72.64,
+     "gpu_idle_ms_rows": [
+      55.3,
+      110.8,
+      51.8
+     ],
+     "classify_gap_ms": 27.31,
+     "merge_gap_ms": 42.8,
+     "engine_cpu_s": 1.06
+    },
+    "e3": {
+     "tree": "exp",
+     "mode": "group3",
+     "prefill_ms": [
+      3948.3,
+      3949.3,
+      3944.3
+     ],
+     "pps": 953.4,
+     "wall_ms": 3939.79,
+     "gpu_busy_ms": 3920.26,
+     "gpu_idle_ms": 18.39,
+     "gpu_idle_ms_rows": [
+      18.8,
+      18.5,
+      17.9
+     ],
+     "classify_gap_ms": 11.87,
+     "merge_gap_ms": 3.44,
+     "engine_cpu_s": 3.67
+    },
+    "p3": {
+     "tree": "prev",
+     "mode": "group3",
+     "prefill_ms": [
+      3977.0,
+      3987.6,
+      3973.0
+     ],
+     "pps": 945.75,
+     "wall_ms": 3970.41,
+     "gpu_busy_ms": 3919.72,
+     "gpu_idle_ms": 49.39,
+     "gpu_idle_ms_rows": [
+      49.5,
+      49.4,
+      49.3
+     ],
+     "classify_gap_ms": 16.27,
+     "merge_gap_ms": 31.54,
+     "engine_cpu_s": 1.13
+    },
+    "gpu-e": {
+     "tree": "exp",
+     "mode": "gpu",
+     "prefill_ms": [
+      3964.8,
+      3968.3,
+      3976.0
+     ],
+     "pps": 948.01,
+     "wall_ms": 3962.47,
+     "gpu_busy_ms": 3957.56,
+     "gpu_idle_ms": 3.67,
+     "gpu_idle_ms_rows": [
+      3.7,
+      3.7,
+      3.6
+     ],
+     "engine_cpu_s": 0.06
+    }
+   },
+   "groups": {
+    "prev:group3:SPLASH_MOE_ANE_TIMING=1": {
+     "sessions": [
+      "p1",
+      "p2",
+      "p3"
+     ],
+     "rows": 9,
+     "pooled_pps": 942.19,
+     "prefill_ms_mean": 3994.3,
+     "prefill_ms_stdev": 33.3,
+     "session_pps_range_pct": 0.95,
+     "wall_ms": 3985.6,
+     "gpu_busy_ms": 3919.9,
+     "gpu_idle_ms": 64.2,
+     "classify_gap_ms": 24.01,
+     "merge_gap_ms": 38.25,
+     "engine_cpu_s": {
+      "mean": 1.12,
+      "min": 1.05,
+      "max": 1.21,
+      "user": 1.03,
+      "system": 0.09
+     }
+    },
+    "exp:group3:SPLASH_MOE_ANE_TIMING=1": {
+     "sessions": [
+      "e1",
+      "e2",
+      "e3"
+     ],
+     "rows": 9,
+     "pooled_pps": 944.59,
+     "prefill_ms_mean": 3984.1,
+     "prefill_ms_stdev": 53.6,
+     "session_pps_range_pct": 2.32,
+     "wall_ms": 3975.1,
+     "gpu_busy_ms": 3948.4,
+     "gpu_idle_ms": 24.8,
+     "classify_gap_ms": 18.01,
+     "merge_gap_ms": 3.85,
+     "classify_wait_ms": 3473.47,
+     "classify_wait_us_each": {
+      "mean": 43418.4,
+      "min": 25994.4,
+      "max": 71152.6
+     },
+     "engine_cpu_s": {
+      "mean": 3.69,
+      "min": 3.66,
+      "max": 3.79,
+      "user": 3.61,
+      "system": 0.08
+     }
+    },
+    "exp:gpu:SPLASH_MOE_ANE_TIMING=1": {
+     "sessions": [
+      "gpu-e"
+     ],
+     "rows": 3,
+     "pooled_pps": 948.01,
+     "prefill_ms_mean": 3969.7,
+     "prefill_ms_stdev": 5.7,
+     "session_pps_range_pct": 0.0,
+     "wall_ms": 3962.5,
+     "gpu_busy_ms": 3957.6,
+     "gpu_idle_ms": 3.7,
+     "engine_cpu_s": {
+      "mean": 0.06,
+      "min": 0.04,
+      "max": 0.09,
+      "user": 0.02,
+      "system": 0.04
+     }
+    }
+   },
+   "pairwise": [
+    "exp:group3:SPLASH_MOE_ANE_TIMING=1 vs prev:group3:SPLASH_MOE_ANE_TIMING=1: pooled PPS +0.26% is inside the larger within-mode session range (2.32%)",
+    "exp:gpu:SPLASH_MOE_ANE_TIMING=1 vs prev:group3:SPLASH_MOE_ANE_TIMING=1: pooled PPS +0.62% is inside the larger within-mode session range (0.95%)",
+    "exp:gpu:SPLASH_MOE_ANE_TIMING=1 vs exp:group3:SPLASH_MOE_ANE_TIMING=1: pooled PPS +0.36% is inside the larger within-mode session range (2.32%)"
+   ],
+   "answers_without_42": [],
+   "all_checks_pass": true
+  },
+  "round2": {
+   "trees": {
+    "prev": {
+     "head": "ba7ea996",
+     "binary_sha256": "42cbdd91e105450e10e9c634355f9bde2a961289ab0bb1f06e68a351a8b78c70",
+     "dirty": false
+    },
+    "exp": {
+     "head": "3ca415cd",
+     "binary_sha256": "b57230bee465a9b7bebdbe3224e30bbeb240837e647b0aab765f07a5bfabc990",
+     "dirty": true
+    }
+   },
+   "sessions": {
+    "p1": {
+     "tree": "prev",
+     "mode": "group3",
+     "prefill_ms": [
+      4428.6,
+      4140.3,
+      4109.1
+     ],
+     "pps": 890.52,
+     "wall_ms": 4217.93,
+     "gpu_busy_ms": 4052.35,
+     "gpu_idle_ms": 164.41,
+     "gpu_idle_ms_rows": [
+      364.6,
+      79.5,
+      49.1
+     ],
+     "classify_gap_ms": 84.35,
+     "merge_gap_ms": 78.37,
+     "engine_cpu_s": 1.07
+    },
+    "e1": {
+     "tree": "exp",
+     "mode": "group3",
+     "prefill_ms": [
+      4064.1,
+      4071.4,
+      4429.1
+     ],
+     "pps": 898.55,
+     "wall_ms": 4179.92,
+     "gpu_busy_ms": 4042.4,
+     "gpu_idle_ms": 135.39,
+     "gpu_idle_ms_rows": [
+      20.3,
+      23.7,
+      362.2
+     ],
+     "classify_gap_ms": 68.72,
+     "merge_gap_ms": 64.69,
+     "engine_cpu_s": 3.71
+    },
+    "e2": {
+     "tree": "exp",
+     "mode": "group3",
+     "prefill_ms": [
+      4073.9,
+      4110.4,
+      4069.2
+     ],
+     "pps": 921.37,
+     "wall_ms": 4076.3,
+     "gpu_busy_ms": 4057.27,
+     "gpu_idle_ms": 18.01,
+     "gpu_idle_ms_rows": [
+      17.3,
+      18.7,
+      18.1
+     ],
+     "classify_gap_ms": 12.62,
+     "merge_gap_ms": 3.18,
+     "engine_cpu_s": 3.83
+    },
+    "p2": {
+     "tree": "prev",
+     "mode": "group3",
+     "prefill_ms": [
+      4180.2,
+      4326.3,
+      4384.5
+     ],
+     "pps": 875.8,
+     "wall_ms": 4287.06,
+     "gpu_busy_ms": 4087.69,
+     "gpu_idle_ms": 197.82,
+     "gpu_idle_ms_rows": [
+      136.2,
+      223.1,
+      234.3
+     ],
+     "classify_gap_ms": 133.16,
+     "merge_gap_ms": 62.96,
+     "engine_cpu_s": 1.13
+    },
+    "e3": {
+     "tree": "exp",
+     "mode": "group3",
+     "prefill_ms": [
+      4067.0,
+      4185.0,
+      4187.7
+     ],
+     "pps": 907.57,
+     "wall_ms": 4137.74,
+     "gpu_busy_ms": 4117.17,
+     "gpu_idle_ms": 19.48,
+     "gpu_idle_ms_rows": [
+      19.9,
+      18.5,
+      20.0
+     ],
+     "classify_gap_ms": 15.71,
+     "merge_gap_ms": 3.2,
+     "engine_cpu_s": 3.88
+    },
+    "p3": {
+     "tree": "prev",
+     "mode": "group3",
+     "prefill_ms": [
+      4186.0,
+      4296.6,
+      4206.7
+     ],
+     "pps": 889.72,
+     "wall_ms": 4218.77,
+     "gpu_busy_ms": 4131.84,
+     "gpu_idle_ms": 85.34,
+     "gpu_idle_ms_rows": [
+      50.1,
+      154.8,
+      51.2
+     ],
+     "classify_gap_ms": 38.51,
+     "merge_gap_ms": 39.99,
+     "engine_cpu_s": 1.08
+    },
+    "gpu-e": {
+     "tree": "exp",
+     "mode": "gpu",
+     "prefill_ms": [
+      4354.7,
+      4784.5,
+      4937.8
+     ],
+     "pps": 802.02,
+     "wall_ms": 4680.62,
+     "gpu_busy_ms": 4672.4,
+     "gpu_idle_ms": 3.25,
+     "gpu_idle_ms_rows": [
+      3.0,
+      3.4,
+      3.3
+     ],
+     "engine_cpu_s": 0.08
+    }
+   },
+   "groups": {
+    "prev:group3:SPLASH_MOE_ANE_TIMING=1": {
+     "sessions": [
+      "p1",
+      "p2",
+      "p3"
+     ],
+     "rows": 9,
+     "pooled_pps": 885.3,
+     "prefill_ms_mean": 4250.9,
+     "prefill_ms_stdev": 112.2,
+     "session_pps_range_pct": 1.66,
+     "wall_ms": 4241.3,
+     "gpu_busy_ms": 4090.6,
+     "gpu_idle_ms": 149.2,
+     "classify_gap_ms": 85.34,
+     "merge_gap_ms": 60.44,
+     "engine_cpu_s": {
+      "mean": 1.09,
+      "min": 1.04,
+      "max": 1.18,
+      "user": 0.99,
+      "system": 0.1
+     }
+    },
+    "exp:group3:SPLASH_MOE_ANE_TIMING=1": {
+     "sessions": [
+      "e1",
+      "e2",
+      "e3"
+     ],
+     "rows": 9,
+     "pooled_pps": 909.07,
+     "prefill_ms_mean": 4139.8,
+     "prefill_ms_stdev": 119.3,
+     "session_pps_range_pct": 2.51,
+     "wall_ms": 4131.3,
+     "gpu_busy_ms": 4072.3,
+     "gpu_idle_ms": 57.6,
+     "classify_gap_ms": 32.35,
+     "merge_gap_ms": 23.69,
+     "classify_wait_ms": 3602.76,
+     "classify_wait_us_each": {
+      "mean": 45034.6,
+      "min": 26711.4,
+      "max": 68185.0
+     },
+     "engine_cpu_s": {
+      "mean": 3.8,
+      "min": 3.53,
+      "max": 3.93,
+      "user": 3.71,
+      "system": 0.09
+     }
+    },
+    "exp:gpu:SPLASH_MOE_ANE_TIMING=1": {
+     "sessions": [
+      "gpu-e"
+     ],
+     "rows": 3,
+     "pooled_pps": 802.02,
+     "prefill_ms_mean": 4692.3,
+     "prefill_ms_stdev": 302.3,
+     "session_pps_range_pct": 0.0,
+     "wall_ms": 4680.6,
+     "gpu_busy_ms": 4672.4,
+     "gpu_idle_ms": 3.2,
+     "engine_cpu_s": {
+      "mean": 0.08,
+      "min": 0.06,
+      "max": 0.1,
+      "user": 0.02,
+      "system": 0.05
+     }
+    }
+   },
+   "pairwise": [
+    "exp:group3:SPLASH_MOE_ANE_TIMING=1 vs prev:group3:SPLASH_MOE_ANE_TIMING=1: pooled PPS +2.69% is outside the larger within-mode session range (2.51%)",
+    "exp:gpu:SPLASH_MOE_ANE_TIMING=1 vs prev:group3:SPLASH_MOE_ANE_TIMING=1: pooled PPS -9.41% is outside the larger within-mode session range (1.66%)",
+    "exp:gpu:SPLASH_MOE_ANE_TIMING=1 vs exp:group3:SPLASH_MOE_ANE_TIMING=1: pooled PPS -11.78% is outside the larger within-mode session range (2.51%)"
+   ],
+   "answers_without_42": [
+    {
+     "session": "e1",
+     "label": "holdout-PLUM",
+     "answer": "#### Result of 31 + 11\n\nThe"
+    }
+   ],
+   "all_checks_pass": true
+  },
+  "round3": {
+   "trees": {
+    "prev": {
+     "head": "ba7ea996",
+     "binary_sha256": "42cbdd91e105450e10e9c634355f9bde2a961289ab0bb1f06e68a351a8b78c70",
+     "dirty": false
+    },
+    "exp": {
+     "head": "3ca415cd",
+     "binary_sha256": "b57230bee465a9b7bebdbe3224e30bbeb240837e647b0aab765f07a5bfabc990",
+     "dirty": true
+    }
+   },
+   "sessions": {
+    "p1": {
+     "tree": "prev",
+     "mode": "group3",
+     "prefill_ms": [
+      4159.4,
+      4104.5,
+      4235.1
+     ],
+     "pps": 903.28,
+     "wall_ms": 4155.15,
+     "gpu_busy_ms": 4032.35,
+     "gpu_idle_ms": 120.31,
+     "gpu_idle_ms_rows": [
+      115.5,
+      58.5,
+      186.9
+     ],
+     "classify_gap_ms": 76.75,
+     "merge_gap_ms": 42.37,
+     "engine_cpu_s": 1.18
+    },
+    "e1": {
+     "tree": "exp",
+     "mode": "group3",
+     "prefill_ms": [
+      4068.1,
+      4069.6,
+      4063.6
+     ],
+     "pps": 925.31,
+     "wall_ms": 4058.75,
+     "gpu_busy_ms": 4039.56,
+     "gpu_idle_ms": 17.74,
+     "gpu_idle_ms_rows": [
+      17.9,
+      17.4,
+      17.9
+     ],
+     "classify_gap_ms": 12.88,
+     "merge_gap_ms": 3.25,
+     "engine_cpu_s": 3.82
+    },
+    "e2": {
+     "tree": "exp",
+     "mode": "group3",
+     "prefill_ms": [
+      4058.1,
+      4062.7,
+      4062.3
+     ],
+     "pps": 926.7,
+     "wall_ms": 4053.06,
+     "gpu_busy_ms": 4033.74,
+     "gpu_idle_ms": 18.18,
+     "gpu_idle_ms_rows": [
+      18.5,
+      18.3,
+      17.7
+     ],
+     "classify_gap_ms": 12.5,
+     "merge_gap_ms": 3.34,
+     "engine_cpu_s": 3.79
+    },
+    "p2": {
+     "tree": "prev",
+     "mode": "group3",
+     "prefill_ms": [
+      4220.7,
+      4157.2,
+      4205.4
+     ],
+     "pps": 897.22,
+     "wall_ms": 4185.69,
+     "gpu_busy_ms": 4038.59,
+     "gpu_idle_ms": 145.64,
+     "gpu_idle_ms_rows": [
+      177.3,
+      110.7,
+      148.9
+     ],
+     "classify_gap_ms": 74.18,
+     "merge_gap_ms": 68.93,
+     "engine_cpu_s": 1.15
+    },
+    "e3": {
+     "tree": "exp",
+     "mode": "group3",
+     "prefill_ms": [
+      4936.6,
+      5143.3,
+      4421.5
+     ],
+     "pps": 778.55,
+     "wall_ms": 4824.94,
+     "gpu_busy_ms": 4051.3,
+     "gpu_idle_ms": 770.77,
+     "gpu_idle_ms_rows": [
+      887.8,
+      1072.5,
+      352.0
+     ],
+     "classify_gap_ms": 317.56,
+     "merge_gap_ms": 450.45,
+     "engine_cpu_s": 2.58
+    },
+    "p3": {
+     "tree": "prev",
+     "mode": "group3",
+     "prefill_ms": [
+      4106.9,
+      4109.2,
+      4093.2
+     ],
+     "pps": 917.2,
+     "wall_ms": 4094.17,
+     "gpu_busy_ms": 4041.07,
+     "gpu_idle_ms": 51.81,
+     "gpu_idle_ms_rows": [
+      53.4,
+      56.8,
+      45.2
+     ],
+     "classify_gap_ms": 19.31,
+     "merge_gap_ms": 31.44,
+     "engine_cpu_s": 1.09
+    },
+    "gpu-e": {
+     "tree": "exp",
+     "mode": "gpu",
+     "prefill_ms": [
+      4082.9,
+      4067.3,
+      3954.0
+     ],
+     "pps": 932.73,
+     "wall_ms": 4027.2,
+     "gpu_busy_ms": 4022.3,
+     "gpu_idle_ms": 3.77,
+     "gpu_idle_ms_rows": [
+      3.8,
+      3.8,
+      3.6
+     ],
+     "engine_cpu_s": 0.06
+    }
+   },
+   "groups": {
+    "prev:group3:SPLASH_MOE_ANE_TIMING=1": {
+     "sessions": [
+      "p1",
+      "p2",
+      "p3"
+     ],
+     "rows": 9,
+     "pooled_pps": 905.82,
+     "prefill_ms_mean": 4154.6,
+     "prefill_ms_stdev": 54.9,
+     "session_pps_range_pct": 2.21,
+     "wall_ms": 4145.0,
+     "gpu_busy_ms": 4037.3,
+     "gpu_idle_ms": 105.9,
+     "classify_gap_ms": 56.75,
+     "merge_gap_ms": 47.58,
+     "engine_cpu_s": {
+      "mean": 1.14,
+      "min": 1.07,
+      "max": 1.23,
+      "user": 1.04,
+      "system": 0.1
+     }
+    },
+    "exp:group3:SPLASH_MOE_ANE_TIMING=1": {
+     "sessions": [
+      "e1",
+      "e2",
+      "e3"
+     ],
+     "rows": 9,
+     "pooled_pps": 871.01,
+     "prefill_ms_mean": 4320.6,
+     "prefill_ms_stdev": 427.4,
+     "session_pps_range_pct": 17.01,
+     "wall_ms": 4312.2,
+     "gpu_busy_ms": 4041.5,
+     "gpu_idle_ms": 268.9,
+     "classify_gap_ms": 114.31,
+     "merge_gap_ms": 152.34,
+     "classify_wait_ms": 3480.16,
+     "classify_wait_us_each": {
+      "mean": 43502.0,
+      "min": 24938.6,
+      "max": 69973.3
+     },
+     "engine_cpu_s": {
+      "mean": 3.4,
+      "min": 2.21,
+      "max": 3.84,
+      "user": 3.29,
+      "system": 0.11
+     }
+    },
+    "exp:gpu:SPLASH_MOE_ANE_TIMING=1": {
+     "sessions": [
+      "gpu-e"
+     ],
+     "rows": 3,
+     "pooled_pps": 932.73,
+     "prefill_ms_mean": 4034.7,
+     "prefill_ms_stdev": 70.3,
+     "session_pps_range_pct": 0.0,
+     "wall_ms": 4027.2,
+     "gpu_busy_ms": 4022.3,
+     "gpu_idle_ms": 3.8,
+     "engine_cpu_s": {
+      "mean": 0.06,
+      "min": 0.05,
+      "max": 0.07,
+      "user": 0.02,
+      "system": 0.04
+     }
+    }
+   },
+   "pairwise": [
+    "exp:group3:SPLASH_MOE_ANE_TIMING=1 vs prev:group3:SPLASH_MOE_ANE_TIMING=1: pooled PPS -3.84% is inside the larger within-mode session range (17.01%)",
+    "exp:gpu:SPLASH_MOE_ANE_TIMING=1 vs prev:group3:SPLASH_MOE_ANE_TIMING=1: pooled PPS +2.97% is outside the larger within-mode session range (2.21%)",
+    "exp:gpu:SPLASH_MOE_ANE_TIMING=1 vs exp:group3:SPLASH_MOE_ANE_TIMING=1: pooled PPS +7.09% is inside the larger within-mode session range (17.01%)"
+   ],
+   "answers_without_42": [],
+   "all_checks_pass": true
+  },
+  "stress_ten_busy": {
+   "trees": {
+    "prev": {
+     "head": "ba7ea996",
+     "binary_sha256": "42cbdd91e105450e10e9c634355f9bde2a961289ab0bb1f06e68a351a8b78c70",
+     "dirty": false
+    },
+    "exp": {
+     "head": "3ca415cd",
+     "binary_sha256": "b57230bee465a9b7bebdbe3224e30bbeb240837e647b0aab765f07a5bfabc990",
+     "dirty": true
+    }
+   },
+   "sessions": {
+    "sp1": {
+     "tree": "prev",
+     "mode": "group3",
+     "prefill_ms": [
+      4575.0,
+      4584.2,
+      4385.7
+     ],
+     "pps": 833.52,
+     "wall_ms": 4501.16,
+     "gpu_busy_ms": 3883.38,
+     "gpu_idle_ms": 607.92,
+     "gpu_idle_ms_rows": [
+      669.6,
+      665.5,
+      488.6
+     ],
+     "classify_gap_ms": 298.62,
+     "merge_gap_ms": 303.22,
+     "engine_cpu_s": 1.18
+    },
+    "se1": {
+     "tree": "exp",
+     "mode": "group3",
+     "prefill_ms": [
+      5631.1,
+      5361.7,
+      4696.8
+     ],
+     "pps": 719.59,
+     "wall_ms": 5214.24,
+     "gpu_busy_ms": 3916.22,
+     "gpu_idle_ms": 1291.1,
+     "gpu_idle_ms_rows": [
+      1692.2,
+      1397.4,
+      783.7
+     ],
+     "classify_gap_ms": 497.02,
+     "merge_gap_ms": 769.72,
+     "engine_cpu_s": 2.41
+    },
+    "se2": {
+     "tree": "exp",
+     "mode": "group3",
+     "prefill_ms": [
+      4125.8,
+      4523.6,
+      4116.1
+     ],
+     "pps": 884.42,
+     "wall_ms": 4238.79,
+     "gpu_busy_ms": 3911.37,
+     "gpu_idle_ms": 316.42,
+     "gpu_idle_ms_rows": [
+      196.9,
+      554.3,
+      198.0
+     ],
+     "classify_gap_ms": 221.66,
+     "merge_gap_ms": 91.95,
+     "engine_cpu_s": 3.39
+    },
+    "sp2": {
+     "tree": "prev",
+     "mode": "group3",
+     "prefill_ms": [
+      4513.8,
+      4591.3,
+      4426.7
+     ],
+     "pps": 834.33,
+     "wall_ms": 4498.71,
+     "gpu_busy_ms": 3885.53,
+     "gpu_idle_ms": 603.06,
+     "gpu_idle_ms_rows": [
+      604.1,
+      680.6,
+      524.5
+     ],
+     "classify_gap_ms": 290.93,
+     "merge_gap_ms": 305.51,
+     "engine_cpu_s": 1.2
+    }
+   },
+   "groups": {
+    "prev:group3:SPLASH_MOE_ANE_TIMING=1": {
+     "sessions": [
+      "sp1",
+      "sp2"
+     ],
+     "rows": 6,
+     "pooled_pps": 833.93,
+     "prefill_ms_mean": 4512.8,
+     "prefill_ms_stdev": 88.0,
+     "session_pps_range_pct": 0.1,
+     "wall_ms": 4499.9,
+     "gpu_busy_ms": 3884.5,
+     "gpu_idle_ms": 605.5,
+     "classify_gap_ms": 294.78,
+     "merge_gap_ms": 304.36,
+     "engine_cpu_s": {
+      "mean": 1.19,
+      "min": 1.12,
+      "max": 1.25,
+      "user": 1.07,
+      "system": 0.12
+     }
+    },
+    "exp:group3:SPLASH_MOE_ANE_TIMING=1": {
+     "sessions": [
+      "se1",
+      "se2"
+     ],
+     "rows": 6,
+     "pooled_pps": 793.53,
+     "prefill_ms_mean": 4742.5,
+     "prefill_ms_stdev": 631.8,
+     "session_pps_range_pct": 20.77,
+     "wall_ms": 4726.5,
+     "gpu_busy_ms": 3913.8,
+     "gpu_idle_ms": 803.8,
+     "classify_gap_ms": 359.34,
+     "merge_gap_ms": 430.84,
+     "classify_wait_ms": 3187.91,
+     "classify_wait_us_each": {
+      "mean": 39848.9,
+      "min": 5316.9,
+      "max": 69982.3
+     },
+     "engine_cpu_s": {
+      "mean": 2.9,
+      "min": 2.01,
+      "max": 3.51,
+      "user": 2.78,
+      "system": 0.12
+     }
+    }
+   },
+   "pairwise": [
+    "exp:group3:SPLASH_MOE_ANE_TIMING=1 vs prev:group3:SPLASH_MOE_ANE_TIMING=1: pooled PPS -4.84% is inside the larger within-mode session range (20.77%)"
+   ],
+   "answers_without_42": [],
+   "all_checks_pass": true
+  }
+ },
+ "J_merge_hint_formal": {
+  "what": "timing off, 8 rounds (two 4x4 Latin squares), three holdout rows a session, 24 rows a configuration, quiet machine",
+  "trees": {
+   "base": {
+    "head": "15063627",
+    "binary_sha256": "f8eba6604d42fa87e18706e2fd490d3fe9d2bb07dedbacb331e7d93963edd156",
+    "dirty": false
+   },
+   "prev": {
+    "head": "ba7ea996",
+    "binary_sha256": "42cbdd91e105450e10e9c634355f9bde2a961289ab0bb1f06e68a351a8b78c70",
+    "dirty": false
+   },
+   "exp": {
+    "head": "ab66af52",
+    "binary_sha256": "b57230bee465a9b7bebdbe3224e30bbeb240837e647b0aab765f07a5bfabc990",
+    "dirty": false
+   }
+  },
+  "configurations": {
+   "G": {
+    "configuration": "GPU-only, ab66af52",
+    "rows": 24,
+    "pooled_pps": 955.46,
+    "prefill_ms_mean": 3938.8,
+    "prefill_ms_stdev": 2.1,
+    "prefill_ms_min": 3934.9,
+    "prefill_ms_max": 3943.2,
+    "session_pps_range_pct": 0.06,
+    "session_mean_ms_stdev": 0.7,
+    "session_mean_ms_range": 2.3,
+    "engine_cpu_s": {
+     "mean": 0.06,
+     "min": 0.05,
+     "max": 0.07
+    }
+   },
+   "B": {
+    "configuration": "group3, 15063627",
+    "rows": 24,
+    "pooled_pps": 934.94,
+    "prefill_ms_mean": 4025.2,
+    "prefill_ms_stdev": 24.9,
+    "prefill_ms_min": 3980.9,
+    "prefill_ms_max": 4072.5,
+    "session_pps_range_pct": 1.48,
+    "session_mean_ms_stdev": 19.7,
+    "session_mean_ms_range": 59.6,
+    "engine_cpu_s": {
+     "mean": 1.28,
+     "min": 1.17,
+     "max": 1.34
+    }
+   },
+   "P": {
+    "configuration": "group3, ba7ea996",
+    "rows": 24,
+    "pooled_pps": 939.61,
+    "prefill_ms_mean": 4005.2,
+    "prefill_ms_stdev": 20.6,
+    "prefill_ms_min": 3979.1,
+    "prefill_ms_max": 4050.6,
+    "session_pps_range_pct": 0.73,
+    "session_mean_ms_stdev": 10.3,
+    "session_mean_ms_range": 29.1,
+    "engine_cpu_s": {
+     "mean": 1.27,
+     "min": 1.22,
+     "max": 1.33
+    }
+   },
+   "N": {
+    "configuration": "group3, ab66af52 (merge + spin)",
+    "rows": 24,
+    "pooled_pps": 958.12,
+    "prefill_ms_mean": 3927.8,
+    "prefill_ms_stdev": 2.7,
+    "prefill_ms_min": 3922.7,
+    "prefill_ms_max": 3932.2,
+    "session_pps_range_pct": 0.1,
+    "session_mean_ms_stdev": 1.4,
+    "session_mean_ms_range": 3.8,
+    "engine_cpu_s": {
+     "mean": 3.65,
+     "min": 3.63,
+     "max": 3.68
+    }
+   }
+  },
+  "paired_by_round_session_mean_ms": {
+   "N-G": {
+    "all": {
+     "rounds": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+     ],
+     "per_round_ms": [
+      -10.3,
+      -12.4,
+      -11.1,
+      -10.6,
+      -9.8,
+      -13.7,
+      -11.0,
+      -8.6
+     ],
+     "mean_ms": -10.9,
+     "mean_pct": -0.28,
+     "stdev_ms": 1.5,
+     "sem_ms": 0.5,
+     "rounds_negative": 8,
+     "of": 8
+    },
+    "unflagged": {
+     "rounds": [
+      1,
+      3,
+      4,
+      5,
+      8
+     ],
+     "per_round_ms": [
+      -10.3,
+      -11.1,
+      -10.6,
+      -9.8,
+      -8.6
+     ],
+     "mean_ms": -10.1,
+     "mean_pct": -0.26,
+     "stdev_ms": 0.9,
+     "sem_ms": 0.4,
+     "rounds_negative": 5,
+     "of": 5
+    }
+   },
+   "N-P": {
+    "all": {
+     "rounds": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+     ],
+     "per_round_ms": [
+      -79.1,
+      -66.4,
+      -81.5,
+      -70.2,
+      -68.3,
+      -96.4,
+      -70.6,
+      -86.5
+     ],
+     "mean_ms": -77.4,
+     "mean_pct": -1.93,
+     "stdev_ms": 10.5,
+     "sem_ms": 3.7,
+     "rounds_negative": 8,
+     "of": 8
+    },
+    "unflagged": {
+     "rounds": [
+      1,
+      3,
+      4,
+      5,
+      8
+     ],
+     "per_round_ms": [
+      -79.1,
+      -81.5,
+      -70.2,
+      -68.3,
+      -86.5
+     ],
+     "mean_ms": -77.1,
+     "mean_pct": -1.92,
+     "stdev_ms": 7.7,
+     "sem_ms": 3.4,
+     "rounds_negative": 5,
+     "of": 5
+    }
+   },
+   "N-B": {
+    "all": {
+     "rounds": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+     ],
+     "per_round_ms": [
+      -94.0,
+      -88.6,
+      -72.2,
+      -102.7,
+      -72.6,
+      -108.8,
+      -133.2,
+      -106.8
+     ],
+     "mean_ms": -97.4,
+     "mean_pct": -2.42,
+     "stdev_ms": 20.2,
+     "sem_ms": 7.2,
+     "rounds_negative": 8,
+     "of": 8
+    },
+    "unflagged": {
+     "rounds": [
+      1,
+      3,
+      4,
+      5,
+      8
+     ],
+     "per_round_ms": [
+      -94.0,
+      -72.2,
+      -102.7,
+      -72.6,
+      -106.8
+     ],
+     "mean_ms": -89.7,
+     "mean_pct": -2.23,
+     "stdev_ms": 16.4,
+     "sem_ms": 7.3,
+     "rounds_negative": 5,
+     "of": 5
+    }
+   },
+   "P-B": {
+    "all": {
+     "rounds": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+     ],
+     "per_round_ms": [
+      -14.9,
+      -22.3,
+      9.3,
+      -32.5,
+      -4.3,
+      -12.5,
+      -62.6,
+      -20.3
+     ],
+     "mean_ms": -20.0,
+     "mean_pct": -0.5,
+     "stdev_ms": 21.3,
+     "sem_ms": 7.5,
+     "rounds_negative": 7,
+     "of": 8
+    },
+    "unflagged": {
+     "rounds": [
+      1,
+      3,
+      4,
+      5,
+      8
+     ],
+     "per_round_ms": [
+      -14.9,
+      9.3,
+      -32.5,
+      -4.3,
+      -20.3
+     ],
+     "mean_ms": -12.6,
+     "mean_pct": -0.31,
+     "stdev_ms": 15.9,
+     "sem_ms": 7.1,
+     "rounds_negative": 4,
+     "of": 5
+    }
+   },
+   "P-G": {
+    "all": {
+     "rounds": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+     ],
+     "per_round_ms": [
+      68.8,
+      54.0,
+      70.4,
+      59.6,
+      58.5,
+      82.7,
+      59.7,
+      77.8
+     ],
+     "mean_ms": 66.4,
+     "mean_pct": 1.69,
+     "stdev_ms": 10.2,
+     "sem_ms": 3.6,
+     "rounds_negative": 0,
+     "of": 8
+    },
+    "unflagged": {
+     "rounds": [
+      1,
+      3,
+      4,
+      5,
+      8
+     ],
+     "per_round_ms": [
+      68.8,
+      70.4,
+      59.6,
+      58.5,
+      77.8
+     ],
+     "mean_ms": 67.0,
+     "mean_pct": 1.7,
+     "stdev_ms": 8.0,
+     "sem_ms": 3.6,
+     "rounds_negative": 0,
+     "of": 5
+    }
+   },
+   "B-G": {
+    "all": {
+     "rounds": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+     ],
+     "per_round_ms": [
+      83.7,
+      76.3,
+      61.2,
+      92.1,
+      62.8,
+      95.2,
+      122.2,
+      98.2
+     ],
+     "mean_ms": 86.5,
+     "mean_pct": 2.19,
+     "stdev_ms": 20.1,
+     "sem_ms": 7.1,
+     "rounds_negative": 0,
+     "of": 8
+    },
+    "unflagged": {
+     "rounds": [
+      1,
+      3,
+      4,
+      5,
+      8
+     ],
+     "per_round_ms": [
+      83.7,
+      61.2,
+      92.1,
+      62.8,
+      98.2
+     ],
+     "mean_ms": 79.6,
+     "mean_pct": 2.02,
+     "stdev_ms": 16.9,
+     "sem_ms": 7.5,
+     "rounds_negative": 0,
+     "of": 5
+    }
+   }
+  },
+  "flagged_sessions": {
+   "r2-B": "239.9% foreign CPU, corespotlightd 176%",
+   "r6-B": "220.4%, corespotlightd 94%, PerfPowerServicesSignpostReader 40%",
+   "r7-B": "248.0%, ChatGPT 36%, corespotlightd 25%, WindowServer 16%"
+  },
+  "flag_rule": "a compiler or more than 200% foreign CPU in a sample of the session window (load log every 30 s); no compiler in any of 39 samples",
+  "harness_pairwise": [
+   "base:group3 vs exp:gpu: pooled PPS -2.15% is outside the larger within-mode session range (1.48%)",
+   "prev:group3 vs exp:gpu: pooled PPS -1.66% is outside the larger within-mode session range (0.73%)",
+   "exp:group3 vs exp:gpu: pooled PPS +0.28% is outside the larger within-mode session range (0.10%)",
+   "prev:group3 vs base:group3: pooled PPS +0.50% is inside the larger within-mode session range (1.48%)",
+   "exp:group3 vs base:group3: pooled PPS +2.48% is outside the larger within-mode session range (1.48%)",
+   "exp:group3 vs prev:group3: pooled PPS +1.97% is outside the larger within-mode session range (0.73%)"
+  ],
+  "answers_without_42": {
+   "rows": 96,
+   "failures": 2,
+   "failed": [
+    {
+     "session": "r6-P",
+     "label": "holdout-PLUM",
+     "answer": "#### Result of 31 + 11\n\nThe"
+    },
+    {
+     "session": "r6-B",
+     "label": "holdout-PLUM",
+     "answer": "#### Result of 31 + 11\n\nThe"
+    }
+   ]
+  },
+  "ane_counters_every_group3_row": {
+   "ane_hardware_calls": 80,
+   "ane_rows": 30720,
+   "fallback_events": 0,
+   "failed_evaluations": 0
+  },
+  "cached_tokens": [
+   0
+  ],
+  "machine": {
+   "start": "2026-12-07T16:38:34+0800",
+   "end": "2026-12-07T16:57:52+0800",
+   "load_start": [
+    3.39,
+    13.48,
+    20.44
+   ],
+   "load_end": [
+    4.69,
+    5.46,
+    8.75
+   ],
+   "thermal": "Note: No thermal warning level has been recorded",
+   "power": "AC Power",
+   "other": "another agent session had finished its builds before the run; zoom.us running (meeting state not determined); Spotlight indexing (corespotlightd) and PerfPowerServicesSignpostReader in the load log"
+  },
+  "omlx": {
+   "before": {
+    "default_model": "Qwen4-35B-A3B-oQ4e-mtp",
+    "pid": 34113,
+    "loaded": [],
+    "active_requests": 0,
+    "waiting_requests": 0
+   },
+   "after": {
+    "default_model": "Qwen4-35B-A3B-oQ4e-mtp",
+    "pid": 34113,
+    "loaded": [],
+    "active_requests": 0,
+    "waiting_requests": 0
+   },
+   "restored": true
+  },
+  "all_checks_pass": true
+ },
+ "K_confirm_after_hardening": {
+  "confirm": {
+   "trees": {
+    "exp": {
+     "head": "a34da37f",
+     "binary_sha256": "c944776961636f6ab546b2464f1f3d289f83c10d05bc53ed4b68784941b4b986",
+     "dirty": false
+    }
+   },
+   "sessions": {
+    "c1-N": {
+     "mode": "group3",
+     "prefill_ms": [
+      3965.1,
+      3978.1,
+      3976.8
+     ],
+     "mean_ms": 3973.4,
+     "pps": 947.14,
+     "engine_cpu_s": [
+      3.71,
+      3.71,
+      3.71
+     ]
+    },
+    "c1-G": {
+     "mode": "gpu",
+     "prefill_ms": [
+      3978.6,
+      3981.0,
+      3991.8
+     ],
+     "mean_ms": 3983.8,
+     "pps": 944.66,
+     "engine_cpu_s": [
+      0.05,
+      0.05,
+      0.07
+     ]
+    },
+    "c2-G": {
+     "mode": "gpu",
+     "prefill_ms": [
+      3989.8,
+      3988.6,
+      3977.3
+     ],
+     "mean_ms": 3985.3,
+     "pps": 944.31,
+     "engine_cpu_s": [
+      0.05,
+      0.05,
+      0.09
+     ]
+    },
+    "c2-N": {
+     "mode": "group3",
+     "prefill_ms": [
+      4018.9,
+      4044.0,
+      4011.2
+     ],
+     "mean_ms": 4024.7,
+     "pps": 935.06,
+     "engine_cpu_s": [
+      3.76,
+      3.8,
+      3.77
+     ]
+    }
+   },
+   "pairwise": [
+    "exp:gpu vs exp:group3: pooled PPS +0.36% is inside the larger within-mode session range (1.28%)"
+   ],
+   "all_checks_pass": true,
+   "load_start": [
+    15.82,
+    27.25,
+    18.52
+   ]
+  },
+  "repeat": {
+   "trees": {
+    "exp": {
+     "head": "a34da37f",
+     "binary_sha256": "c944776961636f6ab546b2464f1f3d289f83c10d05bc53ed4b68784941b4b986",
+     "dirty": false
+    }
+   },
+   "sessions": {
+    "c3-G": {
+     "mode": "gpu",
+     "prefill_ms": [
+      4108.7,
+      4123.4,
+      4112.6
+     ],
+     "mean_ms": 4114.9,
+     "pps": 914.56,
+     "engine_cpu_s": [
+      0.06,
+      0.06,
+      0.11
+     ]
+    },
+    "c3-N": {
+     "mode": "group3",
+     "prefill_ms": [
+      4141.5,
+      4250.6,
+      4091.3
+     ],
+     "mean_ms": 4161.1,
+     "pps": 904.4,
+     "engine_cpu_s": [
+      3.88,
+      3.94,
+      3.64
+     ]
+    },
+    "c4-N": {
+     "mode": "group3",
+     "prefill_ms": [
+      3964.2,
+      3939.7,
+      3951.7
+     ],
+     "mean_ms": 3951.9,
+     "pps": 952.29,
+     "engine_cpu_s": [
+      3.69,
+      3.67,
+      3.71
+     ]
+    },
+    "c4-G": {
+     "mode": "gpu",
+     "prefill_ms": [
+      3956.6,
+      3969.8,
+      3952.8
+     ],
+     "mean_ms": 3959.7,
+     "pps": 950.4,
+     "engine_cpu_s": [
+      0.05,
+      0.06,
+      0.07
+     ]
+    }
+   },
+   "pairwise": [
+    "exp:group3 vs exp:gpu: pooled PPS -0.47% is inside the larger within-mode session range (5.16%)"
+   ],
+   "all_checks_pass": true,
+   "load_start": [
+    10.52,
+    17.86,
+    16.64
+   ]
+  },
+  "pairs_N_minus_G_ms": {
+   "c1": -10.4,
+   "c2": 39.4,
+   "c3": 46.2,
+   "c4": -7.8
+  },
+  "gpu_only_vs_formal_pct": {
+   "c1-G": 1.14,
+   "c2-G": 1.18,
+   "c3-G": 4.47,
+   "c4-G": 0.53
+  },
+  "binary": {
+   "a34da37f": "c944776961636f6ab546b2464f1f3d289f83c10d05bc53ed4b68784941b4b986",
+   "text_section_sha256": "f0f668e145a3932e70ee4627fceaef59c208b96ceb6a1ea8485f8f71a61a4d3c (same as ab66af52's b57230be)",
+   "splash_metallib": "e8c68b4f70a9f4b21645307080550cfb19a226514cdd2b8d2811a01eefb4ce0a (unchanged)"
+  },
+  "machine": "a video call (avconferenced, coreaudiod), WindowServer near 40% of a core, other agent sessions; no compiler at the start or in any sample; CPU 72-84% idle in the repeat",
+  "reading": "inconclusive: N below G in c1 and c4, above in c2 and c3; GPU-only itself 0.5-4.5% slower than in J. That the committed build behaves as the measured one rests on the identical code section and kernel library."
+ },
+ "L_shared_expert": {
+  "see": "../moe-shared-ane-m1max-2026-12-07/summary.json",
+  "verdict": "IN-BETWEEN"
+ },
+ "M_numeric_after_merge": {
+  "source": "hot-experts engine test logs (not in the JSON files)",
+  "ef7d665c": {
+   "group_of_three_rel_rms": [
+    0.000416,
+    0.000434
+   ],
+   "partially_occupied_group_rel_rms": [
+    0.000588,
+    0.000597
+   ]
+  },
+  "a34da37f": {
+   "group_of_three_rel_rms": [
+    0.000416,
+    0.000434
+   ],
+   "partially_occupied_group_rel_rms": [
+    0.000586,
+    0.000597
+   ],
+   "wide_512_two_groups_of_one_rel_rms_per_part": [
+    0.000254,
+    0.000321
+   ],
+   "wide_512_experts_rows_rel_rms_per_part": [
+    0.095429,
+    0.096877
+   ],
+   "wide_512_beside_poisoned_rel_rms_per_part": [
+    0.000191,
+    0.00021
+   ],
+   "wide_512_beside_poisoned_experts_rows": [
+    0.063226,
+    0.063741
+   ]
+  },
+  "exact_replay": "GPU replay of a poisoned group, alone, beside a published one and over two column parts, and the GPU-only batch after it, match the baseline exactly",
+  "answers_with_42": {
+   "formal_J": "94 of 96 (r6-P and r6-B PLUM cut at 12 tokens)",
+   "probe_rounds": "62 of 63 (round 2 e1 PLUM)",
+   "confirm": "24 of 24"
+  }
+ },
  "full_files": {
   "profile.json": {
    "full_file": "<work>/outputs/qwen4-moe-ane-profile-m1max.json",
@@ -489,6 +2482,61 @@
    "full_file": "<work>/outputs/omlx-state-before-2026-12-07.json",
    "bytes": 5683,
    "sha256": "84d8346fa0be5fe85e163bfef6489743b7151a99c592ea86a47a19c8886fff72"
+  },
+  "merge-probe.json": {
+   "full_file": "<work>/outputs/qwen4-moe-ane-merge-probe-m1max.json",
+   "bytes": 3231585,
+   "sha256": "19349e7aee2ec47d56067d7202b79fb682135077dc1ae390b15592bf1a97bcc7"
+  },
+  "merge-spin-diagnostic.json": {
+   "full_file": "<work>/work/round4-2026-12-07/merge-probe/diag-spin/diag-spin60.json",
+   "bytes": 1804319,
+   "sha256": "8a152395749efb0e52f30c706616f8680bc427d1a7ce73a3ff16c6459b991854"
+  },
+  "merge-hint-probe-1.json": {
+   "full_file": "<work>/outputs/qwen4-moe-ane-merge-hint-probe-m1max.json",
+   "bytes": 2779595,
+   "sha256": "2a8db6a7785f03d6ee9b31bc5ba7b13d343ec26e186c1719ed780da79dd141e2"
+  },
+  "merge-hint-probe-2.json": {
+   "full_file": "<work>/outputs/qwen4-moe-ane-merge-hint-probe-m1max-round2.json",
+   "bytes": 2785096,
+   "sha256": "cfabfebc7067401388a60665da79a8f5571a6d940e6f9b082f585c7f2732b937"
+  },
+  "merge-hint-probe-3.json": {
+   "full_file": "<work>/outputs/qwen4-moe-ane-merge-hint-probe-m1max-round3.json",
+   "bytes": 2811537,
+   "sha256": "9b721c0fe6390978a2dbcf2ec532220870fc4a8219d78fd8e04d0e468bdd07f2"
+  },
+  "merge-hint-stress.json": {
+   "full_file": "<work>/work/round4-2026-12-07/merge-hint-probe/stress-10-busy/stress-10-busy.json",
+   "bytes": 1955425,
+   "sha256": "50caf6b9beb71ddd9d46daa4b81c3aa83aeed596aa4b27d126e4b992b42291e4"
+  },
+  "merge-hint-formal.json": {
+   "full_file": "<work>/outputs/qwen4-moe-ane-merge-hint-formal-m1max.json",
+   "bytes": 2406578,
+   "sha256": "75e440a653304b0acb342ea82fcb72dd88338b31bb4f47cff5535bcd2df8cbdb"
+  },
+  "merge-hint-formal.json (load log)": {
+   "full_file": "<work>/work/round4-2026-12-07/formal/load.log",
+   "bytes": 5556,
+   "sha256": "857a96361c70868f485bc1c57b87ba4474221d86847e328e036d7743891b8f50"
+  },
+  "merge-hint-confirm-1.json": {
+   "full_file": "<work>/outputs/qwen4-moe-ane-merge-hint-confirm-m1max.json",
+   "bytes": 235884,
+   "sha256": "03689fb70de6d84822b4e0c43adc00ffff454f4da14fa5baacc3b69776d098b4"
+  },
+  "merge-hint-confirm-2.json": {
+   "full_file": "<work>/outputs/qwen4-moe-ane-merge-hint-confirm-repeat-m1max.json",
+   "bytes": 235839,
+   "sha256": "3d422a49e88f25b86a2086118e36a76dddd5ad621e8b67baa0436a5a9de20059"
+  },
+  "omlx-state-after.json": {
+   "full_file": "<work>/outputs/omlx-state-after-2026-12-07.json",
+   "bytes": 3733,
+   "sha256": "769dccfa8c96bfcec026d9e61e6301062ecefe30563b19423f1c065dd104dfed"
   }
  }
 }
