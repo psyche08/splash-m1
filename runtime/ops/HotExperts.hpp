@@ -36,9 +36,18 @@ public:
   // adds the passes of a range (MOE_TILES_*) over the tiles and the count of
   // the buffers it is given: the step's, or the step's with the tiles to
   // replay and their count in their place. A layer left to the GPU gathers
-  // over the tiles ahead of its passes. The backend's runner spins for the
-  // partition's host step through the GPU's work from one hot layer to the
-  // next: a core is busy while a command with hot layers runs.
+  // over the tiles ahead of its passes. Where the ANE's host step is skipped
+  // or throws after the partition's step ran, the GPU replays every hot tile;
+  // where the partition's own step does not run to its end, in a command that
+  // fails, the layer's rows are wrong (HotExperts.cpp, the known limitation).
+  // The backend's runner spins for the partition's host step through the
+  // GPU's work from one hot layer to the next: a core is busy while a command
+  // with hot layers runs. The spin assumes a free performance core. On a
+  // quiet M1 Max, for 3763-token prompts, the prefill ran at 958.1 tokens a
+  // second, against 955.5 on the GPU alone and 939.6 with the ANE's rows
+  // merged in a host step and no spin, for 3.65 s of the engine's CPU time a
+  // prompt against 1.27 s. With every core taken the gain reverses: sessions
+  // of 4.8 to 5.2 s a prompt, against about 4.1 to 4.5 s of that build's.
   void add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffers &buffers, const BlockMoeWeights &weights,
            const MoePlan &plan, const std::function<void(bool)> &gather,
            const std::function<void(uint32_t, const MoeBuffers &)> &passes);

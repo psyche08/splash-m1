@@ -266,17 +266,19 @@ std::vector<_Float16> unpack(const QuantizedSegment &s, uint32_t expert, uint32_
 // layer's buffer C, its buffer E and this layer's buffer A (TimingProbe): on
 // an M1 Max, for a 3763-token prompt's two chunks, 34 to 59 ms (312 waits:
 // the median 42.5 ms, the longest 59.3 ms), and 26 to 39 ms for a command's
-// first hot layer, from the step's queueing. A runner that slept on the
-// step's event that long took the step up late in about 24 of a prompt's 80
-// layer-steps and worked slowly for a while after, its conversions for the
+// first hot layer, from the step's queueing; in the timed sessions after
+// that one the waits ran to 71.2 ms, the longest seen. A runner that slept on
+// the step's event that long took the step up late in about 24 of a prompt's
+// 80 layer-steps and worked slowly for a while after, its conversions for the
 // ANE about 1.6 times as long, and the GPU idled through both: about 1.15 ms
 // a layer-step around the classify step, against about 0.15 ms where the
 // runner spun, at the price of a core busy through a prefill command with
-// hot layers. The bound is 1.7 times the longest wait measured, which leaves
-// room for a GPU slowed by as much and for a longer history. Past it the
-// runner sleeps as it does for any step: a layer far longer than these gives
-// the spin a tenth of a second of a core at most, and loses to a late step
-// about a millisecond of its own much longer time.
+// hot layers. The bound is 1.4 times the longest wait seen, which leaves
+// room for a GPU slowed by as much and for a longer history. A wait longer
+// than the bound costs the whole spin, a tenth of a second of a core, and
+// the step is still taken up late: past the bound the runner sleeps as it
+// does for any step, and a layer that long loses to the late step about a
+// millisecond of its own much longer time.
 constexpr auto kClassifyPickupSpin = std::chrono::milliseconds(100);
 
 struct ExpertGroup;
@@ -433,7 +435,9 @@ struct Batch {
 // staged row's grouped row, ~0u for none; the hot tiles to replay; and the
 // control (MoeHotControl). A scratch's layers share them as they share the
 // scratch: one's buffer after the cold passes ended by the next one's
-// classify step.
+// classify step. A layer whose classify step does not run to its end finds
+// the stage as the layer before it left it (HotExperts::add, the known
+// limitation).
 struct Stage {
   metal::MetalBuffer rows, routes, tiles, control;
 };
@@ -443,7 +447,11 @@ struct HotExperts::Impl {
   std::map<uint32_t, std::vector<ExpertGroup>> layers;
   bool trace;
   // The most staged rows of a layer, its experts' capacities, and the stages
-  // by the contents of their scratch's tile count.
+  // by the contents of their scratch's tile count. That key is an address in
+  // the prefill arena and assumes the arena lives as long as the runtime
+  // (model::PrefillArena): no stage is ever erased, so an arena allocated
+  // anew would leave the stages of its old addresses allocated until the
+  // target is destroyed.
   uint32_t stagedRows;
   std::map<const void *, Stage> stages;
 };
@@ -629,6 +637,27 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
   // evaluate step that ran to its end changes. The runner spins for the step
   // (kClassifyPickupSpin); the evaluate step follows the gather within the
   // runner's own spin and asks for none.
+  //
+  // Known limitation: a classify step that does not run to its end rewrites
+  // nothing of the stage. That happens only in a command that is failing: the
+  // buffer before the step failed, the step threw, or an earlier step halted
+  // the command. The evaluate step is then skipped as well, and the buffers
+  // beside the two steps and after them are committed all the same
+  // (metal::EventStep). The cold passes compute every tile of the layer, by the
+  // count as the grouping wrote it. The buffer after them then acts on the
+  // stage as the hot layer before this one on the scratch left it, in this
+  // command or an earlier one: moe_merge_rows copies that layer's published
+  // rows over this layer's expert output, and the replay passes run that
+  // layer's leftover tiles on this layer's rows. Rows of this layer, and of
+  // every later hot layer of the command, are then finite but wrong. Nothing
+  // consumes them: the command fails and its backend is marked unhealthy, and
+  // the stale routes and tiles name rows of the same scratch. A stage no layer
+  // wrote yet is zero and dispatches nothing. Should a failed command's rows
+  // have to stay right, there are two remedies: a dispatch after the replay
+  // passes that disarms the stage on the GPU (merge_grid[0] and the replay
+  // grids' y to zero), or a serial of its layer in MoeHotControl that
+  // moe_merge_rows compares with a constant of its own, which stops the merge
+  // but not the replay passes.
   graph.host([batch, scratch, stage, maxTiles, stagedRows, mergeGrid] {
     auto tiles = static_cast<MoeTileDescriptor *>(scratch.tileDescriptors.contents());
     auto count = static_cast<MoeTileCount *>(scratch.tileCount.contents());
@@ -693,10 +722,11 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
   // experts' tiles from the replay, leaves the other staged rows no grouped
   // row, and gives the merge its grid. The buffer after the step is committed
   // as it returns, so where the cold passes end last the merge queues behind
-  // them and the GPU waits for no host step. A step that is skipped or does
-  // not reach that end leaves what the classify step wrote: the GPU replays
-  // every hot tile. The lines of what was published follow the step, when the
-  // GPU need not wait for them.
+  // them and the GPU waits for no host step. An evaluate step that is skipped
+  // or does not reach that end, after a classify step that ran to its own,
+  // leaves what the classify step wrote: the GPU replays every hot tile. Of a
+  // classify step that did not, the limitation above holds. The lines of what
+  // was published follow the step, when the GPU need not wait for them.
   graph.host(
       [batch, scratch, stage, blocks] {
         auto input = static_cast<const uint16_t *>(scratch.groupedInput.contents());
