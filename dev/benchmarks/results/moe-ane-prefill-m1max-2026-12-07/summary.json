@@ -1,5 +1,5 @@
 {
- "note": "Headline numbers of dev/benchmarks/moe-ane-prefill.md, computed from the full local result files (sha256 under full_files). Sections A to E and hardened_check are the morning's round; H to M the afternoon's (merge on the GPU, pickup spin, formal comparison, confirm).",
+ "note": "Headline numbers of dev/benchmarks/moe-ane-prefill.md, computed from the full local result files (sha256 under full_files). Sections A to E and hardened_check are the morning's round; H to M the afternoon's (merge on the GPU, pickup spin, formal comparison, confirm); O the evening's (the serial guard of c0f3bbc1 and d070ef87, its probe and a formal retest).",
  "machine": "Apple M1 Max, 32 GPU cores, 64 GB, GPU family Apple7, macOS 27.2.1, AC power",
  "protocol": {
   "model": "omlx/Qwen4-35B-A3B-oQ4e-mtp-dccbbf48",
@@ -2442,6 +2442,342 @@
    "confirm": "24 of 24"
   }
  },
+ "O_guard": {
+  "commits": {
+   "c0f3bbc1": "serial written by the classify step, compared in moe_merge_rows; replay disarmed on a mismatch",
+   "d070ef87": "mismatch marks control.disarmed; the next classify step on the stage throws"
+  },
+  "binaries": {
+   "ab66af52": {
+    "splash": "b57230bee465a9b7bebdbe3224e30bbeb240837e647b0aab765f07a5bfabc990",
+    "text_section": "f0f668e145a3932e70ee4627fceaef59c208b96ceb6a1ea8485f8f71a61a4d3c",
+    "metallib": "e8c68b4f70a9f4b21645307080550cfb19a226514cdd2b8d2811a01eefb4ce0a"
+   },
+   "c0f3bbc1": {
+    "splash": "20713f8999b45ca93d4789927a886e3c7e35636991c044bf948f91576d5468ad",
+    "metallib": "422d13a6066216a568cac5fdb00ebb47cd4e674e627e6a0e47fef0e3dc5cefc5"
+   },
+   "d070ef87": {
+    "splash": "c6daac8cc49f481d10dc85b55bd455c8054344c94f143e8935a046d8f4b1bc0b",
+    "text_section": "9c499e952c881076176826d3bd5bbadb2410d8b5dc95e175b691fb91a1118664",
+    "metallib": "332e2b2b24321fb6df69529c7f44bcf42449454a190b87112a6a9a33c5cf9ce0"
+   }
+  },
+  "not_covered": [
+   "a false disarm by the last hot layer to run on a stage in the last command is seen by nothing; for a command's last hot layer detection comes at the next command",
+   "a graph submitted twice would let the last hot layer on a stage match its own earlier serial"
+  ],
+  "tests": {
+   "armed_stage_cases": 20,
+   "pass_timing": [
+    "off",
+    "1",
+    "2"
+   ],
+   "metal_backend": "65 of 65",
+   "native_arguments": "pass"
+  },
+  "mutations": {
+   "no-guard (11 cases)": "9 of 11",
+   "merge-only guard": "9 of 11",
+   "replay-only disarm": "9 of 11",
+   "always disarm (11 cases)": "an existing case and both all-run cases",
+   "always disarm (20 cases)": "9 of 20",
+   "serial by layer index": "3 of 20",
+   "serial per graph": "6 of 20",
+   "kernel without the mark": "4 of 20",
+   "classify step without the check": "3 of 20",
+   "none": "0"
+  },
+  "counts": {
+   "before": {
+    "hot_layer_dispatches": 10,
+    "indirect": 5,
+    "host_steps": 2,
+    "command_buffers": 5,
+    "timing2_command_buffers": 6
+   },
+   "after": {
+    "hot_layer_dispatches": 10,
+    "indirect": 4,
+    "host_steps": 2,
+    "command_buffers": 5,
+    "timing2_command_buffers": 6
+   }
+  },
+  "probe": {
+   "file": "guard-probe.json",
+   "trees": {
+    "old": "ab66af52",
+    "new": "c0f3bbc1"
+   },
+   "timing": "SPLASH_MOE_ANE_TIMING=1",
+   "order": "o1 n1 n2 o2 g",
+   "engine_wall_ms": {
+    "o1": 3919.75,
+    "n1": 3919.86,
+    "n2": 3920.96,
+    "o2": 3917.9,
+    "g": 3928.81
+   },
+   "gpu_idle_ms": {
+    "o1": 18.7,
+    "n1": 18.52,
+    "n2": 18.63,
+    "o2": 17.72
+   },
+   "new_minus_old_engine_wall_ms": {
+    "n1-o1": 0.12,
+    "n2-o2": 3.06,
+    "mean": 1.59
+   },
+   "same_binary_ms": {
+    "o2-o1": -1.85,
+    "n2-n1": 1.09
+   },
+   "engine_cpu_s": {
+    "o1": 3.65,
+    "n1": 3.65,
+    "n2": 3.66,
+    "o2": 3.69,
+    "g": 0.06
+   },
+   "all_checks_pass": true
+  },
+  "merge_buffer_diagnostic": {
+   "file": "guard-probe.json (merge_buffer_diagnostic)",
+   "timing": "SPLASH_MOE_ANE_TIMING=2",
+   "order": "o3 n3 n4 o4",
+   "merge_gpu_us": {
+    "o3": 14.89,
+    "n3": 14.7,
+    "n4": 14.52,
+    "o4": 13.99
+   },
+   "new_minus_old_us_mean": 0.17,
+   "all_checks_pass": true
+  },
+  "formal": {
+   "file": "guard-formal.json",
+   "what": "timing off, six rounds covering the six orders of G, O, F; 18 rows a configuration",
+   "window": "2026-12-07 20:10:31 to 20:21:17",
+   "configurations": {
+    "G": {
+     "configuration": "GPU-only, d070ef87",
+     "rows": 18,
+     "pooled_pps": 945.17,
+     "prefill_ms_mean": 3981.6,
+     "prefill_ms_median": 3940.2,
+     "prefill_ms_stdev": 85.5,
+     "prefill_ms_min": 3936.2,
+     "prefill_ms_max": 4269.5,
+     "session_pps_range_pct": 4.94,
+     "session_mean_ms": [
+      3937.6,
+      3939.0,
+      3939.2,
+      3938.5,
+      4139.8,
+      3995.7
+     ],
+     "session_mean_ms_range": 202.2,
+     "session_mean_ms_stdev": 80.8,
+     "engine_cpu_s_mean": 0.06
+    },
+    "O": {
+     "configuration": "group3, ab66af52",
+     "rows": 18,
+     "pooled_pps": 954.97,
+     "prefill_ms_mean": 3940.8,
+     "prefill_ms_median": 3930.1,
+     "prefill_ms_stdev": 27.9,
+     "prefill_ms_min": 3923.7,
+     "prefill_ms_max": 4016.2,
+     "session_pps_range_pct": 1.82,
+     "session_mean_ms": [
+      3931.0,
+      3927.5,
+      3928.2,
+      3929.5,
+      3928.4,
+      4000.1
+     ],
+     "session_mean_ms_range": 72.6,
+     "session_mean_ms_stdev": 29.1,
+     "engine_cpu_s_mean": 3.67
+    },
+    "F": {
+     "configuration": "group3, d070ef87",
+     "rows": 18,
+     "pooled_pps": 957.38,
+     "prefill_ms_mean": 3930.9,
+     "prefill_ms_median": 3928.5,
+     "prefill_ms_stdev": 7.4,
+     "prefill_ms_min": 3924.8,
+     "prefill_ms_max": 3950.4,
+     "session_pps_range_pct": 0.46,
+     "session_mean_ms": [
+      3928.8,
+      3927.5,
+      3928.4,
+      3927.2,
+      3928.0,
+      3945.3
+     ],
+     "session_mean_ms_range": 18.1,
+     "session_mean_ms_stdev": 7.1,
+     "engine_cpu_s_mean": 3.66
+    }
+   },
+   "paired_by_round_session_mean_ms": {
+    "F-O": {
+     "all": {
+      "rounds": [
+       1,
+       2,
+       3,
+       4,
+       5,
+       6
+      ],
+      "per_round_ms": [
+       -2.1,
+       -0.0,
+       0.1,
+       -2.3,
+       -0.4,
+       -54.8
+      ],
+      "mean_ms": -9.92,
+      "mean_pct": -0.248,
+      "stdev_ms": 22.02,
+      "sem_ms": 8.99,
+      "rounds_negative": 5,
+      "of": 6
+     },
+     "unflagged": {
+      "rounds": [
+       1,
+       4
+      ],
+      "per_round_ms": [
+       -2.1,
+       -2.3
+      ],
+      "mean_ms": -2.21,
+      "mean_pct": -0.056,
+      "stdev_ms": 0.1,
+      "sem_ms": 0.07,
+      "rounds_negative": 2,
+      "of": 2
+     }
+    },
+    "F-G": {
+     "all": {
+      "rounds": [
+       1,
+       2,
+       3,
+       4,
+       5,
+       6
+      ],
+      "per_round_ms": [
+       -8.8,
+       -11.5,
+       -10.9,
+       -11.3,
+       -211.8,
+       -50.4
+      ],
+      "mean_ms": -50.78,
+      "mean_pct": -1.243,
+      "stdev_ms": 80.48,
+      "sem_ms": 32.86,
+      "rounds_negative": 6,
+      "of": 6
+     },
+     "unflagged": {
+      "rounds": [
+       1,
+       4
+      ],
+      "per_round_ms": [
+       -8.8,
+       -11.3
+      ],
+      "mean_ms": -10.06,
+      "mean_pct": -0.255,
+      "stdev_ms": 1.81,
+      "sem_ms": 1.28,
+      "rounds_negative": 2,
+      "of": 2
+     }
+    },
+    "O-G": {
+     "all": {
+      "rounds": [
+       1,
+       2,
+       3,
+       4,
+       5,
+       6
+      ],
+      "per_round_ms": [
+       -6.6,
+       -11.5,
+       -11.0,
+       -9.1,
+       -211.4,
+       4.4
+      ],
+      "mean_ms": -40.86,
+      "mean_pct": -0.994,
+      "stdev_ms": 83.75,
+      "sem_ms": 34.19,
+      "rounds_negative": 5,
+      "of": 6
+     },
+     "unflagged": {
+      "rounds": [
+       1,
+       4
+      ],
+      "per_round_ms": [
+       -6.6,
+       -9.1
+      ],
+      "mean_ms": -7.85,
+      "mean_pct": -0.199,
+      "stdev_ms": 1.7,
+      "sem_ms": 1.21,
+      "rounds_negative": 2,
+      "of": 2
+     }
+    }
+   },
+   "flagged_sessions": [
+    "r2-G",
+    "r3-G",
+    "r5-G",
+    "r6-O"
+   ],
+   "unflagged_rounds": [
+    1,
+    4
+   ],
+   "harness_pairwise": [
+    "old:group3 vs new:gpu: pooled PPS +1.04% is inside the larger within-mode session range (4.94%)",
+    "new:group3 vs new:gpu: pooled PPS +1.29% is inside the larger within-mode session range (4.94%)",
+    "new:group3 vs old:group3: pooled PPS +0.25% is inside the larger within-mode session range (1.82%)"
+   ],
+   "hard_checks": "all pass; O and F rows 80 calls, 240 expert lines, 30,720 rows, 0 fallbacks; G rows 0 moe-ane lines; cached 0 and no_engine_restart true on every row; guard message in no log",
+   "answers_with_42": "54 of 54",
+   "all_checks_pass": true,
+   "reading": "F - O not resolved from zero (no cost of the guard seen); F faster than G in 6 of 6 rounds but not resolved from the session spread by this retest"
+  }
+ },
  "full_files": {
   "profile.json": {
    "full_file": "<work>/outputs/qwen4-moe-ane-profile-m1max.json",
@@ -2537,6 +2873,31 @@
    "full_file": "<work>/outputs/omlx-state-after-2026-12-07.json",
    "bytes": 3733,
    "sha256": "769dccfa8c96bfcec026d9e61e6301062ecefe30563b19423f1c065dd104dfed"
+  },
+  "guard-probe.json": {
+   "full_file": "<work>/outputs/qwen4-moe-ane-guard-probe-m1max.json",
+   "bytes": 1702676,
+   "sha256": "4160df0239033c56743042c62cc8dfbd29e0560344c1d5d0811cb8d05712de36"
+  },
+  "guard-probe.json (merge buffer diagnostic)": {
+   "full_file": "<work>/work/round5-2026-12-07/guard-probe/timing2/guard-merge-gpu.json",
+   "bytes": 1724098,
+   "sha256": "494b12cb9dc99f6d0b7878eeab03764beb3c099734cf2172a03cb88911ffc3be"
+  },
+  "guard-formal.json": {
+   "full_file": "<work>/outputs/qwen4-moe-ane-guard-formal-m1max.json",
+   "bytes": 1253591,
+   "sha256": "7bf6d0ad1a9331f140498adcb2f4f31ffb37d5fb9f32c52d13c385672213622d"
+  },
+  "guard-formal.json (load log)": {
+   "full_file": "<work>/work/round5-2026-12-07/formal/load.log",
+   "bytes": 10282,
+   "sha256": "1326a313623f4449debc2f72ae1c5a6e125d83a83a5f2bb09f6d9603746302a7"
+  },
+  "omlx-state-after-guard": {
+   "full_file": "<work>/outputs/omlx-state-after-guard-2026-12-07.json",
+   "bytes": 4152,
+   "sha256": "67df4abad0bd58676e403850d8b258fdb32fae4d453209a22e5d87b53c480815"
   }
  }
 }

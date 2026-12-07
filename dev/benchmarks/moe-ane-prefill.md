@@ -10,13 +10,18 @@ comparison, after which neither ANE variant beat GPU-only prefill on this
 machine with this profile. The afternoon (H to N): the ANE's rows merged on
 the GPU from the evaluate step, a pickup spin for the classify step, their
 formal comparison and a confirm, a feasibility benchmark of the shared
-expert on the ANE, known limitations and what was not measured.
+expert on the ANE, known limitations and what was not measured. The
+evening (O): a serial guard that closes the stale-stage limitation of M,
+its tests and cost, and a formal retest.
 
 The morning's conclusion is superseded by J: on a quiet machine the merge +
 spin build (ab66af52) is 0.28% faster than GPU-only, 10.9 ms a prompt, in
 8 of 8 rounds, at about 3.6 s more engine CPU a prompt, and 1.97% faster
 than the build without the merge and the spin. The gain needs a free
-performance core and reverses when every core is taken (I).
+performance core and reverses when every core is taken (I). The retest in O
+found no cost of the guard, but ran on a machine that was not quiet
+throughout and does not by itself resolve either difference from its
+session spread.
 
 Compact result files are in `results/moe-ane-prefill-m1max-2026-12-07/`;
 `summary.json` there has the headline numbers below and the sha256 of each
@@ -473,7 +478,9 @@ compiler was running at the start or in any 10 s sample (the first run waited
 214 s for another job's build to end; load averages 15.8 / 27.2 / 18.5 at its
 start). It shows what the build does on a machine that is not quiet, which I
 says already; that the committed build behaves as the measured one rests on
-the identical code section and kernel library, not on these timings.
+the identical code section and kernel library, not on these timings. O
+retests ab66af52's binary beside the guarded build in six rounds, timing
+off.
 
 ## L. The shared expert on the ANE: feasibility
 
@@ -560,9 +567,11 @@ What was done (2cc51f7d, comments only): `HotExperts::add` records it as a
 known limitation with both remedies, the stage's and the phase comments now
 say that only the evaluate step, after a classify step that ran to its end,
 leaves the layer to the replay passes, and `HotExperts.hpp` says the same.
-Neither remedy is implemented. `runtime/metal/abi/MoE.h` and
-`kernels/shared/moe.metal` still describe the stage without the limitation;
-editing them would have relinked the kernel library.
+The limitation was closed later by the serial remedy: c0f3bbc1 has
+`moe_merge_rows` compare a serial the classify step writes and disarm the
+replay on a mismatch, and d070ef87 marks such a stage so the next classify
+step on it fails its command; the comments of `MoE.h`, the kernel and
+`HotExperts` were rewritten with it (O).
 
 The other four notes, and what was done:
 
@@ -623,3 +632,236 @@ That was not investigated. The hot-experts test still fails under
   behaviour cases passed under it; `make test-sanitizers-metal` was stopped
   inside its expert-store test.
 - For L: everything listed at its end.
+
+## O. A serial guard for the hot stage (c0f3bbc1, d070ef87) and a formal retest
+
+### What the guard is
+
+c0f3bbc1 removes the limitation quoted in M. Each hot layer's step draws a
+64-bit serial (never 0) that no other step of the target's graphs has. The
+classify host step stores it with the rest of `MoeHotControl` (92 to 96
+bytes: a serial and a published flag in place of the merge's indirect grid)
+as its last statement. `moe_merge_rows` gets the same serial in
+`MoeMergeRowsParams` (12 to 24 bytes), binds the control and compares the
+two. On a mismatch it moves no row, and its first thread zeroes the
+replay's tile count and the y of the two replay grids, so the indirect
+replay passes dispatch nothing and the layer's expert output is what the
+cold passes wrote, every tile's. The merge now runs on a direct grid of its
+own instead of one the evaluate step wrote.
+
+d070ef87 adds a mark. The mismatch branch also stores `disarmed = 1` (the
+control's former reserved word), and the classify step begins by reading
+it and throws "MoE hot stage disarmed by the merge of a layer whose classify
+step ran" when it is set. A merge that refuses a stage its own classify
+step wrote (a false disarm, which no healthy sequence produces) then fails
+the next command on that stage instead of passing unseen. Its cost is one
+host load per classify step and nothing on the GPU's normal path. The
+harness gains the row check `no_engine_restart` (the server's `/status`
+`transport.restarts` must be 0).
+
+What it does not cover:
+
+- A false disarm by the last hot layer to run on a stage in the last
+  command is seen by nothing. For a command's last hot layer, detection
+  comes at the next command, after that command's results were committed.
+- A graph submitted twice would let the last hot layer on a stage match its
+  own earlier serial. No caller resubmits a graph; caching prefill graphs
+  would reopen it.
+- Other notes of the read-only review (no blocker, no should-fix), recorded
+  as they are: a hot layer that publishes nothing now launches the merge's
+  full direct grid of threads that return at once (unmeasured; this profile
+  always publishes all 384 rows); the failed-buffer cause in the tests is
+  simulated by replacing command-buffer methods; only GPU family 7 was run,
+  not the staged-tile path of family 9 and later; no mutation isolates the
+  three evaluate-skipped cases by their rows; the harness passes
+  `no_engine_restart` when `/status` did not answer; under dispatch
+  profiling a classify throw leaves the backend healthy and the mark set
+  (read from the code, not run).
+
+### Tests and mutations
+
+hot-experts gains 11 armed-stage cases in c0f3bbc1 and 9 more in d070ef87,
+20 in all, on three layers that share a scratch. Nine have a classify step
+not run, for three causes (it throws at its tile count, a step before it
+throws, the buffer that signals it fails) times three places the stage was
+armed (by the command before, by the layer before, by the layer before with
+a buffer break a layer); each asserts the command failed and compares the
+layer's expert output per route exactly with the GPU's. Two have every step
+run and require the ANE's 56 routes to differ from the GPU's (relative RMS
+0.083625 and 0.068893) with no row left as marked. d070ef87 adds the same
+layer index in the command before (three causes), an evaluate step skipped
+after a classify step that ran (three places) and a mismatch forced in a
+command where every step runs (three places; the next classify step throws
+at the mark). All 20 pass with the timing probes off, at 1 and at 2;
+metal-backend passes 65 of 65 and native-arguments passes.
+
+Mutations, each built and run with timing off and at 2:
+
+| mutation | cases failed |
+|----------|-------------:|
+| guard removed (c0f3bbc1's 11 cases) | 9 of 11 (all nine not-run) |
+| merge-only guard | 9 of 11 |
+| replay-only disarm | 9 of 11 |
+| always disarm | an existing case (group of three) and both all-run cases |
+| always disarm (d070ef87's 20) | 9 of 20, with the message |
+| serial by layer index | 3 of 20 (the same-layer cases) |
+| serial restarting per graph | 6 of 20 |
+| kernel without the mark | 4 of 20 |
+| classify step without the check | 3 of 20 |
+| unmutated | 0 |
+
+A session on a tree mutated to falsely disarm a command's last hot layer
+once showed the intended failure: that request passed, the next command
+failed at its first host step, the engine restarted, and the harness failed
+the row on `no_engine_restart` (exit 1). A three-row smoke of d070ef87 with
+the unmutated tree passed all 13 checks on every row (80 calls, 30,720
+rows, 0 fallbacks, 0 restarts a row, 957.5 to 958.4 PPS, not a
+measurement); one of its three answers (PLUM) stopped before the number, as
+two did in J.
+
+### Counts
+
+From a counting build of one hot layer and one GPU layer (`counts/`):
+
+| | before (ab66af52 sources) | after (c0f3bbc1, d070ef87) |
+|---|---:|---:|
+| hot layer dispatches | 10 | 10 |
+| of which indirect | 5 | 4 |
+| host steps | 2 | 2 |
+| command buffers | 5 | 5 |
+| with `SPLASH_MOE_ANE_TIMING=2` | 6 buffers, 1 break | 6 buffers, 1 break |
+| GPU layer | 7 dispatches, 1 buffer | unchanged |
+
+The merge went from an indirect dispatch with 3 buffers bound to a direct
+grid of 12 x 1 with 4 bound.
+
+### Timed probe
+
+`guard-probe.json`, timing on (`SPLASH_MOE_ANE_TIMING=1`), order o1 n1 n2
+o2 g, 18:40 to 18:43; o is ab66af52 (binary `b57230be...`), n is c0f3bbc1
+(`20713f89...`, metallib `422d13a6...`), g GPU-only on n. All checks pass.
+Per prompt, mean of three rows:
+
+| ms | o1 | n1 | n2 | o2 | g |
+|---|---:|---:|---:|---:|---:|
+| request prefill | 3927.94 | 3927.97 | 3929.12 | 3925.84 | 3936.29 |
+| engine wall | 3919.75 | 3919.86 | 3920.96 | 3917.90 | 3928.81 |
+| GPU busy | 3899.20 | 3899.59 | 3900.41 | 3898.34 | - |
+| GPU idle | 18.70 | 18.52 | 18.63 | 17.72 | - |
+| classify gap | 12.10 | 11.99 | 11.97 | 11.04 | - |
+| merge gap | 3.63 | 3.59 | 3.64 | 3.64 | - |
+| engine CPU, s | 3.65 | 3.65 | 3.66 | 3.69 | 0.06 |
+
+New minus old engine wall: +0.12 ms (n1-o1) and +3.06 ms (n2-o2), mean
++1.59 ms a prompt (about 20 us a hot layer-step); two sessions of one
+binary differ by -1.85 (o2-o1) and +1.09 ms (n2-n1). The difference is the
+size of the repeat noise. o2 ran while corespotlightd used 137 to 243% CPU
+in the 5 s load samples; its evaluate work was 379 ms a prompt against 425
+to 432 in the other three.
+
+Merge buffer diagnostic (`merge_buffer_diagnostic` in `guard-probe.json`,
+`SPLASH_MOE_ANE_TIMING=2`, the merge in its own buffer, order o3 n3 n4 o4,
+18:45 to 18:48, all checks pass): the merge's GPU time per hot layer-step
+was 14.70 and 14.52 us new against 14.89 and 13.99 us old (mean new minus
+old +0.17 us; o4-o3 -0.90, n4-n3 -0.18). One o3 PLUM merge took 158.9 us;
+every other was 13.1 to 25.3 us. Prefill 3929.81 / 3928.63 ms new against
+3929.37 / 3931.00 old. d070ef87's host load was not timed by a probe; only
+the formal retest below covers it.
+
+### Formal retest
+
+`guard-formal.json`, timing off (no `SPLASH_MOE_ANE_TIMING` in any session
+or the driver, no timing line in any log), six rounds covering the six
+orders of G, O and F, 20:10:31 to 20:21:17, three holdout rows a session,
+18 rows a configuration, a fresh engine a session. G is GPU-only and F
+group3 on d070ef87 (`c6daac8c...`, code section `9c499e95...`, metallib
+`332e2b2b...`); O is group3 on ab66af52 (`b57230be...`, code section
+`f0f668e1...`, the binary measured in J). Both trees were clean.
+
+| configuration | PPS | mean ms | median | stdev | session means, range / sd | engine CPU s |
+|---|---:|---:|---:|---:|---:|---:|
+| G: GPU-only, d070ef87 | 945.2 | 3981.6 | 3940.2 | 85.5 | 202.2 / 80.8 | 0.06 |
+| O: group3, ab66af52 | 955.0 | 3940.8 | 3930.1 | 27.9 | 72.6 / 29.1 | 3.67 |
+| F: group3, d070ef87 | 957.4 | 3930.9 | 3928.5 | 7.4 | 18.1 / 7.1 | 3.66 |
+
+Session means, rounds 1 to 6 (ms): G 3937.6, 3939.0, 3939.2, 3938.5,
+4139.8, 3995.7; O 3931.0, 3927.5, 3928.2, 3929.5, 3928.4, 4000.1; F
+3928.8, 3927.5, 3928.4, 3927.2, 3928.0, 3945.3.
+
+Paired by round, the difference of session-mean prefill ms (percent is the
+mean of the per-round percentages); unflagged keeps r1 and r4, the only
+rounds without a flagged session:
+
+| comparison | per round, ms | all 6: mean (%) | sd | SE | sign | unflagged 2: mean (%) | sd | SE |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| F - O | -2.1, -0.0, +0.1, -2.3, -0.4, -54.8 | -9.92 (-0.25%) | 22.02 | 8.99 | 5 of 6 negative | -2.21 (-0.06%) | 0.10 | 0.07 |
+| F - G | -8.8, -11.5, -10.9, -11.3, -211.8, -50.4 | -50.78 (-1.24%) | 80.48 | 32.86 | 6 of 6 negative | -10.06 (-0.26%) | 1.81 | 1.28 |
+| O - G | -6.6, -11.5, -11.0, -9.1, -211.4, +4.4 | -40.86 (-0.99%) | 83.75 | 34.19 | 5 of 6 negative | -7.85 (-0.20%) | 1.70 | 1.21 |
+
+Unflagged session-mean spreads (range / sd, ms): G (r1, r4, r6) 58.1 /
+33.3, O (r1 to r5) 3.5 / 1.3, F (all six) 18.1 / 7.1.
+
+What is and is not outside the noise:
+
+- F - O, the guard's cost, is not resolved from zero. Over all rounds 9.92
+  ms is inside twice its SE (17.98) and the spread of O (72.6) and of F
+  (18.1). Over r1 and r4 the 2.21 ms is beyond twice its SE (0.14, on n =
+  2) but inside the unflagged spread of O (3.5) and of F (18.1). In the
+  rounds whose O and F sessions were both unflagged (r1 to r4) F was within
+  2.3 ms of O, and never slower by more than 0.1 ms; no cost of the guard
+  is seen. The harness: F against O +0.25% pooled PPS, inside 1.82%.
+- F - G: F was faster than G in 6 of 6 rounds, by 8.8 to 11.5 ms in rounds
+  1 to 4 (J: 8.6 to 13.7). By the retest's own figures that is not
+  resolved: over all rounds 50.78 ms is inside twice its SE (65.7) and G's
+  spread (202.2); over r1 and r4 10.06 ms is beyond twice its SE (2.56, n
+  = 2) but inside G's unflagged spread (58.1) and F's (18.1). The harness:
+  F against G +1.29%, inside 4.94%. The retest agrees with J's 10.9 ms but
+  does not confirm it on its own.
+- O - G is likewise inside the spread (all rounds 40.86 ms against 2 SE of
+  68.4 and G's 202.2; r1 and r4 7.85 ms against G's 58.1). The harness: O
+  against G +1.04%, inside 4.94%.
+
+Hard checks: all checks pass, harness exit 0. Every O and F row (36): 80
+ANE calls, 240 expert result lines, 30,720 ANE rows, 0 fallbacks, 0 failed
+evaluations, 320 moe-ane lines, no exception, "using GPU" or "no ANE
+resources" line. Every G row: 0 moe-ane lines, 0 calls. cached 0 and
+`no_engine_restart` true on all 54 holdout rows and on every warm-up;
+engine restarts 0 in every session. The guard's message appears in no log;
+no request failed. Every session's leftover engine list was empty. All 54
+answers contain 42 (one, r6-O APPLE, as "**42**" followed by a cut "(31 +
+11"). Tokens 3763, 3763 and 3764 in every session.
+
+Flagged sessions (`load_log` in `guard-formal.json`, sampled every 15 s; a
+session is flagged for a compiler, a Spotlight process above 20% CPU or
+more than 200% CPU outside the harness):
+
+- No compiler in any sample.
+- r2-G: corespotlightd at 97% and 216%, foreign CPU 200.5% and 219.7%.
+- r3-G: mds_stores at 48%.
+- r5-G: foreign CPU 537.5% at 20:19:09 (Claude 76%, ChatGPT 68%,
+  WindowServer 48%; 1-minute load average 28.9) and 212.8% at 20:19:24
+  (duetexpertd 54%). Its APPLE row took 4269.5 ms.
+- r6-O: foreign CPU 209.7% and mds_stores at 21.7%.
+- Unflagged sessions peaked at 46.9 to 188.8% foreign CPU. The stage
+  report gives 188.8% for both r6-G and r6-F; in the file's windows the
+  20:20:40 sample, taken as r6-G stopped and r6-F started, falls to r6-F,
+  and r6-G's peak is 147.9%.
+
+From about 20:19:54 to the end avconferenced and a VTDecoderXPCService used
+5 to 8% CPU each (some audio or video conference or decode; the app was not
+identified). zoom.us ran idle (0.3 to 0.4%) with no meeting helper.
+
+Machine: AC power, battery 80% not charging, no thermal, performance or CPU
+power warning at start or end. Load averages 5.91 / 5.21 / 5.32 at the
+start, 10.00 / 8.84 / 6.65 at the end, after the burst. A pre-launch quiet
+check of six samples 10 s apart had to be taken twice (the first set had a
+224% sample and an mdworker burst); the second had no compiler and 69.9 to
+108.9% foreign CPU. A root powermetrics sampler ran throughout. oMLX was the
+same before and after (default model Qwen4-35B-A3B-oQ4e-mtp, server pid
+34113, nothing loaded, no requests).
+
+Result: the guard closes the stale-stage limitation at no measured cost
+(F - O inside the noise; F within 2.3 ms of O in the four rounds whose O
+and F sessions were unflagged). F was faster than G in every round, as J found, but this retest,
+with four of 18 sessions flagged and its unflagged statistics on two
+rounds, does not resolve that lead from its session spread.
