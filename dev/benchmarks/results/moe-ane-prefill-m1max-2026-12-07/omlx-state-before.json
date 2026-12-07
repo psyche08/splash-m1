@@ -1,0 +1,18 @@
+{
+ "note": "oMLX state captured before the round; compact copy (process list, model paths, config and app paths dropped)",
+ "source": "<work>/outputs/omlx-state-before-2026-12-07.json",
+ "captured_at": "2026-12-07T10:13:17+0800",
+ "running": true,
+ "server_pid": 34113,
+ "listen": "127.0.0.1:1234",
+ "health": {
+  "status": "healthy",
+  "default_model": "Qwen4-35B-A3B-oQ4e-mtp",
+  "model_count": 4,
+  "loaded_count": 0
+ },
+ "default_model": "Qwen4-35B-A3B-oQ4e-mtp",
+ "loaded_models": [],
+ "active_requests": 0,
+ "waiting_requests": 0
+}
