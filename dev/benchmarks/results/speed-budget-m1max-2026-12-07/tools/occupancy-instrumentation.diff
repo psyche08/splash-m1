@@ -1,0 +1,142 @@
+diff --git a/runtime/ops/HotExperts.cpp b/runtime/ops/HotExperts.cpp
+index 3eefd0d5..09dc8d0a 100644
+--- a/runtime/ops/HotExperts.cpp
++++ b/runtime/ops/HotExperts.cpp
+@@ -1,6 +1,7 @@
+ #include "ops/HotExperts.hpp"
+ #include "AwakeClock.hpp"
+ #include "StderrLine.hpp"
++#include "R6Log.hpp"
+ #include "ane/Program.hpp"
+ #include "metal/abi/QuantFormat.h"
+ 
+@@ -441,6 +442,57 @@ struct Batch {
+ struct Stage {
+   metal::MetalBuffer rows, routes, tiles, control;
+ };
++
++// ---- Round 6 occupancy dump (this worktree only; off unless SPLASH_R6_OCC_LOG names a file) ----
++// One JSON line per prompt chunk's layer from the host step that already reads the grouping's
++// output: the tile list and count as moe_group_routes wrote them, read only, before any host
++// step rewrites them. A tile is [expert, rows, first grouped row]; expert ids from `experts` on
++// are the shared slices'.
++std::FILE *r6OccupancyLog() {
++  static std::FILE *const file = [] {
++    const char *path = std::getenv("SPLASH_R6_OCC_LOG");
++    return path && *path ? std::fopen(path, "a") : static_cast<std::FILE *>(nullptr);
++  }();
++  return file;
++}
++void r6Tiles(std::string &text, const char *key, std::span<const MoeTileDescriptor> tiles) {
++  text += ",\"";
++  text += key;
++  text += "\":[";
++  char item[48];
++  for (size_t t = 0; t < tiles.size(); ++t) {
++    const int length = std::snprintf(item, sizeof item, "%s[%u,%u,%u]", t ? "," : "", tiles[t].expert, tiles[t].rows,
++                                     tiles[t].first_row);
++    text.append(item, static_cast<size_t>(length));
++  }
++  text += ']';
++}
++std::string r6OccupancyHead(const char *site, uint32_t layer, uint32_t rows, uint32_t tileRows, uint32_t experts,
++                            uint32_t maxTiles, uint64_t serial, const MoeTileDescriptor *tiles,
++                            const MoeTileCount &count) {
++  char head[512];
++  const int length = std::snprintf(
++      head, sizeof head,
++      "{\"site\":\"%s\",\"at\":%.7f,\"layer\":%u,\"rows\":%u,\"tile_rows\":%u,\"experts\":%u,"
++      "\"max_tiles\":%u,\"serial\":%llu,\"tiles\":%u,\"resident\":%u,\"gate_up_grid\":[%u,%u,%u],"
++      "\"down_grid\":[%u,%u,%u]",
++      site, r6::now(), layer, rows, tileRows, experts, maxTiles, static_cast<unsigned long long>(serial), count.tiles,
++      count.resident, count.gate_up_grid[0], count.gate_up_grid[1], count.gate_up_grid[2], count.down_grid[0],
++      count.down_grid[1], count.down_grid[2]);
++  std::string text(head, static_cast<size_t>(length));
++  text.reserve(text.size() + 16 * size_t{std::min(count.tiles, maxTiles)} + 1024);
++  r6Tiles(text, "t", std::span(tiles, std::min(count.tiles, maxTiles)));
++  return text;
++}
++void r6OccupancyWrite(std::string &text) {
++  std::FILE *file = r6OccupancyLog();
++  if (!file) return;
++  text += "}\n";
++  static std::mutex mutex;
++  const std::lock_guard hold(mutex);
++  std::fwrite(text.data(), 1, text.size(), file);
++  std::fflush(file);
++}
+ } // namespace
+ struct HotExperts::Impl {
+   metal::MetalBackend &backend;
+@@ -558,11 +610,17 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
+   const auto scratch = buffers.scratch;
+   const auto shape = plan.shape();
+   const uint32_t maxTiles = plan.maximumTiles();
++  // Round 6: the chunk's rows and the passes' tile rows, for the occupancy dump.
++  const uint32_t r6Rows = plan.rows(), r6TileRows = plan.tileRows();
+   if (impl_->trace) {
+     gather(false);
+     graph.host([=] {
+       auto tiles = static_cast<const MoeTileDescriptor *>(scratch.tileDescriptors.contents());
+       auto count = static_cast<const MoeTileCount *>(scratch.tileCount.contents());
++      if (r6OccupancyLog()) {
++        std::string r6 = r6OccupancyHead("trace", layer, r6Rows, r6TileRows, shape.experts, maxTiles, 0, tiles, *count);
++        r6OccupancyWrite(r6);
++      }
+       std::vector<uint32_t> counts(shape.experts);
+       for (uint32_t t = 0; t < count->tiles; ++t)
+         if (tiles[t].expert < shape.experts)
+@@ -709,7 +767,8 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
+   // twice: a prefill command builds its graph anew, as does its run again. A
+   // cache of prefill graphs would reopen this.
+   const uint64_t serial = ++impl_->serial;
+-  graph.host([batch, scratch, stage, maxTiles, stagedRows, serial] {
++  graph.host([batch, scratch, stage, maxTiles, stagedRows, serial, layer, r6Rows, r6TileRows,
++              r6Experts = shape.experts] {
+     // The mark of a merge that took its own layer's stage for another
+     // step's (above), which this step would write over.
+     auto *const left = static_cast<MoeHotControl *>(stage.control.contents());
+@@ -719,6 +778,12 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
+     auto count = static_cast<MoeTileCount *>(scratch.tileCount.contents());
+     if (count->tiles > maxTiles)
+       throw std::runtime_error("invalid MoE tile count");
++    // Round 6: the list as the grouping wrote it, taken before this step reorders it.
++    const bool r6On = r6OccupancyLog() != nullptr;
++    std::string r6;
++    std::vector<size_t> r6Available;
++    if (r6On)
++      r6 = r6OccupancyHead("classify", layer, r6Rows, r6TileRows, r6Experts, maxTiles, serial, tiles, *count);
+     std::vector<MoeTileDescriptor> cold, hot;
+     for (auto &job : batch->jobs) {
+       job.rows.clear();
+@@ -727,6 +792,8 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
+       for (const auto &t : std::span(tiles, count->tiles))
+         if (t.expert == job.spec.expert)
+           available += t.rows;
++      if (r6On)
++        r6Available.push_back(available);
+       if (job.group->stopped || available < job.spec.rows / 2)
+         continue;
+       for (const auto &t : std::span(tiles, count->tiles)) {
+@@ -746,6 +813,21 @@ void HotExperts::add(metal::CommandGraph &graph, uint32_t layer, const MoeBuffer
+     }
+     if (hot.size() > stagedRows)
+       throw std::runtime_error("invalid MoE hot tiles");
++    if (r6On) {
++      // What this step moves to the ANE: per job [expert, capacity, rows the expert has, rows picked,
++      // first staged row], the hot tiles (off the cold passes' list), and the cold tiles left.
++      r6 += ",\"staged_rows\":" + std::to_string(stagedRows) + ",\"jobs\":[";
++      for (size_t j = 0; j < batch->jobs.size(); ++j) {
++        const Job &job = batch->jobs[j];
++        r6 += (j ? ",[" : "[") + std::to_string(job.spec.expert) + ',' + std::to_string(job.spec.rows) + ',' +
++              std::to_string(r6Available[j]) + ',' + std::to_string(job.rows.size()) + ',' +
++              std::to_string(job.staged) + ']';
++      }
++      r6 += ']';
++      r6Tiles(r6, "hot", hot);
++      r6 += ",\"cold_tiles\":" + std::to_string(cold.size());
++      r6OccupancyWrite(r6);
++    }
+     std::copy(hot.begin(), hot.end(), std::copy(cold.begin(), cold.end(), tiles));
+     count->resident = static_cast<uint32_t>(cold.size());
+     for (unsigned i = 0; i < 3; ++i) {

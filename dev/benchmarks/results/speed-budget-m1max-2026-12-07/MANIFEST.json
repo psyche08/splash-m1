@@ -1,0 +1,96 @@
+{
+ "what": "Raw files of the 2026-12-07 M1 Max speed budget kept with the experiment, outside the repository: name, path relative to the experiment directory, bytes and sha256. The JSON summaries in this directory are extracts of the first four.",
+ "files": [
+  {
+   "file": "qwen4-budget-prefill-m1max.json",
+   "path": "<experiment>/outputs/qwen4-budget-prefill-m1max.json",
+   "role": "raw budget and sizing records (summarised in this directory)",
+   "bytes": 8671777,
+   "sha256": "04e7f954324bc71c9ef93a8003c7849703207c91f524c116065ebc3c14aa2561"
+  },
+  {
+   "file": "qwen4-budget-decode-m1max.json",
+   "path": "<experiment>/outputs/qwen4-budget-decode-m1max.json",
+   "role": "raw budget and sizing records (summarised in this directory)",
+   "bytes": 10815604,
+   "sha256": "bd6a84ccecc9071407a09bec648f431ad91f0759adfdc7b54155d34752f78666"
+  },
+  {
+   "file": "qwen4-expert-occupancy-m1max.json",
+   "path": "<experiment>/outputs/qwen4-expert-occupancy-m1max.json",
+   "role": "raw budget and sizing records (summarised in this directory)",
+   "bytes": 5873252,
+   "sha256": "d7186197deb4562e4dbcc94654265dc0ac3d60802899d772dbe597c19e477380"
+  },
+  {
+   "file": "qwen4-unit-rates-m1max.json",
+   "path": "<experiment>/outputs/qwen4-unit-rates-m1max.json",
+   "role": "raw budget and sizing records (summarised in this directory)",
+   "bytes": 74663,
+   "sha256": "0862373ef79004ab2fe2e8e23286d24fcc5fc6845e3a13c316146cbd428587f9"
+  },
+  {
+   "file": "analyze.log",
+   "path": "<experiment>/work/round6-2026-12-07/decode/analyze.log",
+   "role": "analysis logs",
+   "bytes": 451354,
+   "sha256": "07a0c118e4b1d8e1598485837d5f554581dad55129ab5bba679008afe0dd44d5"
+  },
+  {
+   "file": "analyze.log",
+   "path": "<experiment>/work/round6-2026-12-07/sizing/occupancy/analyze.log",
+   "role": "analysis logs",
+   "bytes": 63763,
+   "sha256": "20eae60b3d71b680ca849e3ee28e92b16737acbf29e3158766cf66182a8c0a7a"
+  },
+  {
+   "file": "prefill_check.py",
+   "path": "<experiment>/work/round6-2026-12-07/check/prefill_check.py",
+   "role": "independent checker's scripts",
+   "bytes": 8444,
+   "sha256": "84f0f14f01f3cfb9370bd4eb70597c9a3e90a94b11ead5e6dc0d2f560e8ec1cd"
+  },
+  {
+   "file": "prefill_check2.py",
+   "path": "<experiment>/work/round6-2026-12-07/check/prefill_check2.py",
+   "role": "independent checker's scripts",
+   "bytes": 8234,
+   "sha256": "3b16d9bccb2d40b65e49de2b58d8c1e974374e502dea211303e62ebc029d12f8"
+  },
+  {
+   "file": "decode_check.py",
+   "path": "<experiment>/work/round6-2026-12-07/check/decode_check.py",
+   "role": "independent checker's scripts",
+   "bytes": 5663,
+   "sha256": "8a55bbde7b421f35ecbdb67689cfd1cd3434527ca7fe1ffbb91718b2709fc3e3"
+  },
+  {
+   "file": "decode_cycles.py",
+   "path": "<experiment>/work/round6-2026-12-07/check/decode_cycles.py",
+   "role": "independent checker's scripts",
+   "bytes": 3348,
+   "sha256": "b001ea2f896e8634d76a3db7721773c7c2b246d6065a015ea149930c1e8fda19"
+  },
+  {
+   "file": "size.json",
+   "path": "<experiment>/work/round6-2026-12-07/sizing/dead-work/size.json",
+   "role": "sources of the dead-work and row-policy tables",
+   "bytes": 91316,
+   "sha256": "79d81474d837e3318af6698771fa81ff5a9ac52538098fcaa548fac96118c2bc"
+  },
+  {
+   "file": "size.py",
+   "path": "<experiment>/work/round6-2026-12-07/sizing/dead-work/size.py",
+   "role": "sources of the dead-work and row-policy tables",
+   "bytes": 9664,
+   "sha256": "593f3d4ac5f90146500912c8a7ad142ca876e71763243d0c99777349bd3c369f"
+  },
+  {
+   "file": "rows_policy.py",
+   "path": "<experiment>/work/round6-2026-12-07/sizing/decode-bounds/rows_policy.py",
+   "role": "sources of the dead-work and row-policy tables",
+   "bytes": 14082,
+   "sha256": "b3eee9610b458cebe21b9f79b8c3c6021139204fae789f251c5295ec21a48fd3"
+  }
+ ]
+}

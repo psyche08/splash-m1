@@ -1,0 +1,186 @@
+== cost by rows: medians over all measured cycles of a session (ms) ==
+i-auto 1828
+  rows  n   target  draft  ple_wait  gaps  period  period-target  host_stage host_pick  mean(period) mean(target)
+    2     7  25.813  3.015  0.263  1.521  31.792  5.591  0.862  2.814  32.139  26.366
+    3     4  27.378  3.601  0.767  1.497  33.524  6.442  1.369  3.361  33.592  27.421
+    4    27  27.713  2.986  0.772  1.605  33.888  5.999  1.397  2.746  34.062  27.974
+    5   113  28.424  2.928  0.923  1.651  34.682  6.431  1.580  2.703  36.149  28.967
+    6   258  29.379  2.936  1.304  1.643  35.948  6.653  1.999  2.711  36.675  29.865
+    7   360  30.417  2.938  1.528  1.656  37.038  6.921  2.252  2.707  37.899  30.847
+    8  1012  31.674  2.928  1.543  1.670  38.325  6.993  2.305  2.697  39.231  31.892
+   13     1  42.521  2.884  0.024  1.484  47.635  5.114  0.032  2.414  47.635  42.521
+   14     1  44.051  2.901  2.049  1.860  51.623  7.571  3.121  2.418  51.623  44.051
+   15     9  44.751  2.891  0.685  1.732  51.041  6.026  1.768  2.668  51.500  44.870
+   16    36  46.336  2.928  0.030  1.689  51.918  5.586  0.884  2.669  52.024  46.125
+i-all 1785
+  rows  n   target  draft  ple_wait  gaps  period  period-target  host_stage host_pick  mean(period) mean(target)
+    8  1785  31.302  2.930  1.621  1.659  38.034  7.018  2.373  2.703  38.665  31.479
+p-plain 8379
+  rows  n   target  draft  ple_wait  gaps  period  period-target  host_stage host_pick  mean(period) mean(target)
+    1  8379  22.529  0.000  0.024  1.561  25.069  2.486  0.019  0.227  25.348  22.714
+n-break-1 950
+  rows  n   target  draft  ple_wait  gaps  period  period-target  host_stage host_pick  mean(period) mean(target)
+    8   950  32.059  3.025  1.181  1.668  38.529  6.652  1.953  2.776  38.575  31.951
+n-nobreak-1 950
+  rows  n   target  draft  ple_wait  gaps  period  period-target  host_stage host_pick  mean(period) mean(target)
+    8   950  32.587  3.029  1.295  0.025  37.530  5.189  1.936  2.796  37.771  32.584
+
+== PLE host stage: GPU wait against the stage itself, per cycle ==
+i-auto: cycles 1828; stage mean 2.033 med 2.103 p10 0.708 p90 2.792; wait mean 1.420 med 1.374 p90 2.058
+   stage<0.1ms: 161 cycles (8.8 %), their wait mean 0.314 med 0.022
+   stage>=0.1ms: 1667 cycles, stage mean 2.227, wait mean 1.527, stage-wait mean 0.700 med 0.733 p10 0.646 p90 0.804
+     code       cycles   174 stage mean 1.906 wait mean 1.302 gaps mean 1.743 period mean 38.586 rows 8.01 retained 4.598
+     prose      cycles   328 stage mean 2.141 wait mean 1.480 gaps mean 1.698 period mean 36.763 rows 7.19 retained 2.439
+     steps      cycles   132 stage mean 1.234 wait mean 0.859 gaps mean 1.672 period mean 40.119 rows 8.56 retained 6.061
+     think      cycles   123 stage mean 0.947 wait mean 0.580 gaps mean 1.645 period mean 40.172 rows 9.06 retained 6.504
+     prose_zh   cycles   417 stage mean 2.383 wait mean 1.741 gaps mean 1.657 period mean 36.482 rows 6.97 retained 1.916
+     ctx_short  cycles   310 stage mean 2.060 wait mean 1.367 gaps mean 1.754 period mean 38.885 rows 7.12 retained 2.574
+     ctx_long   cycles   344 stage mean 2.242 wait mean 1.598 gaps mean 1.826 period mean 41.659 rows 7.24 retained 2.320
+i-all: cycles 1785; stage mean 2.158 med 2.373 p10 0.684 p90 2.835; wait mean 1.560 med 1.621 p90 2.119
+   stage<0.1ms: 156 cycles (8.7 %), their wait mean 0.404 med 0.022
+   stage>=0.1ms: 1629 cycles, stage mean 2.362, wait mean 1.670, stage-wait mean 0.692 med 0.754 p10 0.686 p90 0.807
+     code       cycles   188 stage mean 1.942 wait mean 1.357 gaps mean 1.826 period mean 38.305 rows 8.00 retained 4.255
+     prose      cycles   307 stage mean 2.644 wait mean 2.040 gaps mean 1.751 period mean 38.563 rows 8.00 retained 2.603
+     steps      cycles   133 stage mean 1.355 wait mean 0.903 gaps mean 1.560 period mean 39.242 rows 8.00 retained 6.015
+     think      cycles   129 stage mean 0.831 wait mean 0.556 gaps mean 1.622 period mean 38.087 rows 8.00 retained 6.194
+     prose_zh   cycles   406 stage mean 2.450 wait mean 1.792 gaps mean 1.710 period mean 37.108 rows 8.00 retained 1.966
+     ctx_short  cycles   304 stage mean 2.074 wait mean 1.398 gaps mean 1.611 period mean 37.962 rows 8.00 retained 2.632
+     ctx_long   cycles   318 stage mean 2.400 wait mean 1.756 gaps mean 1.646 period mean 41.629 rows 8.00 retained 2.516
+p-plain: cycles 8379; stage mean 0.339 med 0.019 p10 0.010 p90 0.762; wait mean 0.157 med 0.024 p90 0.275
+   stage<0.1ms: 4761 cycles (56.8 %), their wait mean 0.055 med 0.021
+   stage>=0.1ms: 3618 cycles, stage mean 0.766, wait mean 0.291, stage-wait mean 0.475 med 0.488 p10 0.469 p90 0.504
+     code       cycles  1197 stage mean 0.386 wait mean 0.172 gaps mean 1.620 period mean 25.056 rows 1.00 retained 1.000
+     prose      cycles  1197 stage mean 0.427 wait mean 0.183 gaps mean 1.616 period mean 25.075 rows 1.00 retained 1.000
+     steps      cycles  1197 stage mean 0.248 wait mean 0.139 gaps mean 1.572 period mean 25.003 rows 1.00 retained 1.000
+     think      cycles  1197 stage mean 0.146 wait mean 0.091 gaps mean 1.553 period mean 24.944 rows 1.00 retained 1.000
+     prose_zh   cycles  1197 stage mean 0.423 wait mean 0.174 gaps mean 1.593 period mean 25.033 rows 1.00 retained 1.000
+     ctx_short  cycles  1197 stage mean 0.385 wait mean 0.167 gaps mean 1.633 period mean 25.370 rows 1.00 retained 1.000
+     ctx_long   cycles  1197 stage mean 0.358 wait mean 0.172 gaps mean 1.625 period mean 26.953 rows 1.00 retained 1.000
+n-break-1: cycles 950; stage mean 1.743 med 1.953 p10 0.708 p90 2.428; wait mean 1.105 med 1.181 p90 1.691
+   stage<0.1ms: 78 cycles (8.2 %), their wait mean 0.306 med 0.024
+   stage>=0.1ms: 872 cycles, stage mean 1.897, wait mean 1.177, stage-wait mean 0.720 med 0.767 p10 0.702 p90 0.810
+     prose      cycles   307 stage mean 1.927 wait mean 1.240 gaps mean 1.610 period mean 37.263 rows 8.00 retained 2.603
+     code       cycles   188 stage mean 1.647 wait mean 1.049 gaps mean 1.591 period mean 38.182 rows 8.00 retained 4.255
+     ctx_long   cycles   322 stage mean 1.856 wait mean 1.170 gaps mean 1.712 period mean 40.030 rows 8.00 retained 2.481
+     steps      cycles   133 stage mean 1.182 wait mean 0.720 gaps mean 1.658 period mean 38.638 rows 8.00 retained 6.015
+n-nobreak-1: cycles 950; stage mean 1.739 med 1.936 p10 0.663 p90 2.421; wait mean 1.237 med 1.295 p90 1.794
+   stage<0.1ms: 78 cycles (8.2 %), their wait mean 0.690 med 0.037
+   stage>=0.1ms: 872 cycles, stage mean 1.893, wait mean 1.286, stage-wait mean 0.607 med 0.658 p10 0.596 p90 0.702
+     prose      cycles   307 stage mean 1.940 wait mean 1.386 gaps mean 0.025 period mean 36.351 rows 8.00 retained 2.603
+     code       cycles   188 stage mean 1.655 wait mean 1.174 gaps mean 0.025 period mean 36.752 rows 8.00 retained 4.255
+     ctx_long   cycles   322 stage mean 1.832 wait mean 1.252 gaps mean 0.026 period mean 39.670 rows 8.00 retained 2.481
+     steps      cycles   133 stage mean 1.170 wait mean 0.945 gaps mean 0.025 period mean 37.891 rows 8.00 retained 6.015
+
+== sanity: out, retained, accepted ==
+i-auto cycles 1828 out==retained 1823 accepted==retained-1 1828 retained>rows 0 chain>0 108 lane_cap hist {8: 1781, 16: 47}
+i-all cycles 1785 out==retained 1781 accepted==retained-1 1777 retained>rows 0 chain>0 127 lane_cap hist {8: 1785}
+
+== i-auto: rows chosen against what was retained (clipped = every verified row retained) ==
+  rows  2 n    7 clipped    4 ( 57.1 %) retained hist {1: 3, 2: 4}
+  rows  3 n    4 clipped    1 ( 25.0 %) retained hist {1: 2, 2: 1, 3: 1}
+  rows  4 n   27 clipped    1 (  3.7 %) retained hist {1: 8, 2: 12, 3: 6, 4: 1}
+  rows  5 n  113 clipped   10 (  8.8 %) retained hist {1: 32, 2: 38, 3: 20, 4: 13, 5: 10}
+  rows  6 n  258 clipped    8 (  3.1 %) retained hist {1: 75, 2: 85, 3: 61, 4: 23, 5: 6, 6: 8}
+  rows  7 n  360 clipped    7 (  1.9 %) retained hist {1: 108, 2: 125, 3: 64, 4: 35, 5: 19, 6: 2, 7: 7}
+  rows  8 n 1012 clipped  136 ( 13.4 %) retained hist {1: 209, 2: 246, 3: 206, 4: 105, 5: 58, 6: 30, 7: 22, 8: 136}
+  rows 13 n    1 clipped    0 (  0.0 %) retained hist {8: 1}
+  rows 14 n    1 clipped    0 (  0.0 %) retained hist {8: 1}
+  rows 15 n    9 clipped    0 (  0.0 %) retained hist {3: 1, 4: 1, 7: 1, 8: 6}
+  rows 16 n   36 clipped    2 (  5.6 %) retained hist {1: 1, 2: 1, 3: 1, 4: 1, 6: 2, 7: 5, 8: 20, 9: 1, 11: 2, 16: 2}
+  by prompt: rows histogram, clipped share of cycles under 8 rows, retained mean
+   code       n  174 rows hist {2: 1, 4: 1, 5: 4, 6: 9, 7: 20, 8: 131, 15: 3, 16: 5}
+              under 8 rows: 35 (20.1 %), of them clipped 5; 8 rows clipped 29; over 8 rows 8
+   prose      n  328 rows hist {2: 1, 3: 2, 4: 6, 5: 28, 6: 49, 7: 59, 8: 181, 16: 2}
+              under 8 rows: 145 (44.2 %), of them clipped 4; 8 rows clipped 4; over 8 rows 2
+   steps      n  132 rows hist {5: 3, 6: 5, 7: 8, 8: 103, 15: 3, 16: 10}
+              under 8 rows: 16 (12.1 %), of them clipped 6; 8 rows clipped 53; over 8 rows 13
+   think      n  123 rows hist {2: 1, 4: 2, 5: 1, 6: 5, 7: 11, 8: 81, 13: 1, 14: 1, 15: 3, 16: 17}
+              under 8 rows: 20 (16.3 %), of them clipped 8; 8 rows clipped 48; over 8 rows 22
+   prose_zh   n  417 rows hist {2: 2, 3: 1, 4: 7, 5: 32, 6: 85, 7: 117, 8: 173}
+              under 8 rows: 244 (58.5 %), of them clipped 1; 8 rows clipped 0; over 8 rows 0
+   ctx_short  n  310 rows hist {2: 2, 4: 6, 5: 24, 6: 56, 7: 69, 8: 151, 16: 2}
+              under 8 rows: 157 (50.6 %), of them clipped 4; 8 rows clipped 1; over 8 rows 2
+   ctx_long   n  344 rows hist {3: 1, 4: 5, 5: 21, 6: 49, 7: 76, 8: 192}
+              under 8 rows: 152 (44.2 %), of them clipped 3; 8 rows clipped 1; over 8 rows 0
+
+== period and target GPU by rows less the same prompt's 8-row median (i-auto) ==
+  rows  4: period  -4.436  target  -3.619  PLE wait  -1.058  (cycles 24)  [('prose', 6, -4.059), ('prose_zh', 7, -4.274), ('ctx_short', 6, -4.897), ('ctx_long', 5, -4.562)]
+  rows  5: period  -3.162  target  -2.544  PLE wait  -0.719  (cycles 105)  [('prose', 28, -2.929), ('prose_zh', 32, -3.188), ('ctx_short', 24, -3.604), ('ctx_long', 21, -2.93)]
+  rows  6: period  -2.211  target  -1.753  PLE wait  -0.428  (cycles 258)  [('code', 9, -2.608), ('prose', 49, -1.752), ('steps', 5, -2.28), ('think', 5, -3.053), ('prose_zh', 85, -2.372), ('ctx_short', 56, -2.173), ('ctx_long', 49, -2.265)]
+  rows  7: period  -1.025  target  -0.884  PLE wait  -0.156  (cycles 360)  [('code', 20, -1.196), ('prose', 59, -1.069), ('steps', 8, -1.9), ('think', 11, -0.995), ('prose_zh', 117, -1.318), ('ctx_short', 69, -0.143), ('ctx_long', 76, -1.208)]
+  rows 16: period +13.490  target +13.924  PLE wait  -0.338  (cycles 32)  [('code', 5, 13.182), ('steps', 10, 13.092), ('think', 17, 13.815)]
+  pooled medians less the 8-row median: {8: 0.0, 16: 13.593, 7: -1.287, 6: -2.377, 5: -3.642, 4: -4.437, 3: -4.801, 2: -6.533, 15: 12.716, 14: 13.298, 13: 9.311}
+
+== the engine's table against the measured cycle, both less their 8-row value ==
+  rows  1: table  27.499 (-7.993)   measured period    +nan  (not measured)
+  rows  2: table  31.111 (-4.380)   measured period  -6.533  (pooled median, few cycles)
+  rows  3: table  31.295 (-4.196)   measured period  -4.801  (pooled median, few cycles)
+  rows  4: table  32.134 (-3.357)   measured period  -4.436  (prompt held)
+  rows  5: table  32.974 (-2.518)   measured period  -3.162  (prompt held)
+  rows  6: table  33.813 (-1.678)   measured period  -2.211  (prompt held)
+  rows  7: table  34.652 (-0.839)   measured period  -1.025  (prompt held)
+  rows  9: table  41.949 (+6.458)   measured period    +nan  (not measured)
+  rows 13: table  44.261 (+8.770)   measured period  +9.311  (pooled median, few cycles)
+  rows 15: table  45.417 (+9.926)   measured period +12.716  (pooled median, few cycles)
+  rows 16: table  45.995 (+10.504)   measured period +13.490  (prompt held)
+
+cost curve, ms against 8 rows: {1: -9.568, 2: -6.533, 3: -4.801, 4: -4.436, 5: -3.162, 6: -2.211, 7: -1.025, 8: 0.0}  (1 row derived: target 22.529 +0.25; 2 rows 25.813 )
+
+== policies by prompt: ms a token and tok/s over the cycles' periods (first cycle of a run included) ==
+   (a) i-auto as measured  (b) i-all as measured  (c) oracle: every cycle verifies only its retained rows
+   (d) fixed N rows: i.i.d. model E[min(R,N)] / P(N), and the split model sum(ceil(R/N)) cycles of P(N)
+ code       (a)  119.15 tok/s   8.39 ms/tok  38.59 ms/cycle 4.598 tok/cycle | (b)  111.09   9.00  38.30 4.255 | (c) on all:  124.50 tok/s (+12.1 %)  34.18 ms/cycle; on auto:  130.34 ( +9.4 %)
+            (d) i.i.d.: 1:34.8 2:60.3 3:79.5 4:95.5 5:103.8 6:109.3 7:110.9 8:111.1  best N=8
+                split : 1:34.8 2:57.0 3:72.4 4:88.8 5:93.3 6:99.4 7:101.7 8:111.1  best N=8
+            retained hist (i-all): {1: 16, 2: 31, 3: 34, 4: 29, 5: 22, 6: 21, 7: 12, 8: 23}
+ prose      (a)   66.34 tok/s  15.07 ms/tok  36.76 ms/cycle 2.439 tok/cycle | (b)   67.57  14.80  38.56 2.606 | (c) on all:   80.36 tok/s (+18.9 %)  32.43 ms/cycle; on auto:   77.88 (+17.4 %)
+            (d) i.i.d.: 1:34.5 2:56.0 3:66.3 4:71.9 5:71.7 6:71.1 7:69.2 8:67.5  best N=4
+                split : 1:34.5 2:52.7 3:62.7 4:70.4 5:70.4 6:70.5 7:69.2 8:67.6  best N=6
+            retained hist (i-all): {1: 63, 2: 108, 3: 70, 4: 40, 5: 12, 6: 9, 7: 4, 8: 1}
+ steps      (a)  151.07 tok/s   6.62 ms/tok  40.12 ms/cycle 6.061 tok/cycle | (b)  153.28   6.52  39.24 6.015 | (c) on all:  162.03 tok/s ( +5.7 %)  37.12 ms/cycle; on auto:  158.70 ( +5.1 %)
+            (d) i.i.d.: 1:33.7 2:60.7 3:84.5 4:107.4 5:124.2 6:137.9 7:146.8 8:153.3  best N=8
+                split : 1:33.7 2:58.0 3:74.9 4:99.1 5:102.7 6:108.0 7:111.9 8:153.3  best N=8
+            retained hist (i-all): {1: 2, 2: 8, 3: 13, 4: 11, 5: 16, 6: 16, 7: 13, 8: 54}
+ think      (a)  161.90 tok/s   6.18 ms/tok  40.17 ms/cycle 6.504 tok/cycle | (b)  162.83   6.14  38.09 6.202 | (c) on all:  171.69 tok/s ( +5.4 %)  36.12 ms/cycle; on auto:  167.57 ( +3.5 %)
+            (d) i.i.d.: 1:35.1 2:62.6 3:87.3 4:112.0 5:129.2 6:143.7 7:153.7 8:162.6  best N=8
+                split : 1:35.1 2:61.1 3:77.5 4:105.7 5:108.0 6:112.1 7:111.8 8:162.8  best N=8
+            retained hist (i-all): {1: 3, 2: 6, 3: 9, 4: 15, 5: 13, 6: 13, 7: 6, 8: 64}
+ prose_zh   (a)   52.59 tok/s  19.02 ms/tok  36.48 ms/cycle 1.918 tok/cycle | (b)   53.10  18.83  37.11 1.970 | (c) on all:   66.11 tok/s (+24.5 %)  29.81 ms/cycle; on auto:   63.41 (+20.6 %)
+            (d) i.i.d.: 1:36.3 2:51.3 3:56.7 4:59.0 5:57.6 6:56.2 7:54.4 8:53.0  best N=4
+                split : 1:36.4 2:49.7 3:55.6 4:58.6 5:57.8 6:56.3 7:54.5 8:53.1  best N=4
+            retained hist (i-all): {1: 175, 2: 124, 3: 69, 4: 26, 5: 10, 6: 1, 8: 1}
+ ctx_short  (a)   66.37 tok/s  15.07 ms/tok  38.88 ms/cycle 2.581 tok/cycle | (b)   69.32  14.43  37.96 2.632 | (c) on all:   82.46 tok/s (+19.0 %)  31.91 ms/cycle; on auto:   76.53 (+15.3 %)
+            (d) i.i.d.: 1:35.2 2:57.4 3:69.2 4:74.6 5:73.9 6:73.0 7:71.1 8:69.3  best N=4
+                split : 1:35.2 2:52.9 3:65.0 4:73.2 5:73.0 6:72.4 7:70.8 8:69.3  best N=4
+            retained hist (i-all): {1: 60, 2: 94, 3: 88, 4: 40, 5: 11, 6: 6, 7: 3, 8: 2}
+ ctx_long   (a)   55.82 tok/s  17.91 ms/tok  41.66 ms/cycle 2.326 tok/cycle | (b)   60.43  16.55  41.63 2.516 | (c) on all:   71.10 tok/s (+17.6 %)  35.38 ms/cycle; on auto:   64.73 (+15.9 %)
+            (d) i.i.d.: 1:31.2 2:50.6 3:60.5 4:64.9 5:64.3 6:63.5 7:62.0 8:60.4  best N=4
+                split : 1:31.2 2:47.1 3:56.9 4:63.8 5:63.6 6:63.0 7:62.0 8:60.4  best N=4
+            retained hist (i-all): {1: 71, 2: 104, 3: 83, 4: 41, 5: 10, 6: 5, 7: 4}
+ all prompts pooled: (a) 79.31 tok/s 38.625 ms/cycle; (b) 81.14 tok/s 38.665 ms/cycle; (c) on all 94.86 tok/s, 33.071 ms/cycle (5.594 ms a cycle less, +16.9 % tok/s); on auto 90.83 tok/s (4.898 ms a cycle less)
+
+== lag-1 relation of retained rows, and what the chosen rows follow (per run sequences) ==
+  i-all code       pairs  186 corr(retained t-1, retained t) +0.362
+  i-all prose      pairs  305 corr(retained t-1, retained t) +0.049
+  i-all steps      pairs  131 corr(retained t-1, retained t) +0.316
+  i-all think      pairs  127 corr(retained t-1, retained t) +0.303
+  i-all prose_zh   pairs  404 corr(retained t-1, retained t) +0.088
+  i-all ctx_short  pairs  302 corr(retained t-1, retained t) +0.075
+  i-all ctx_long   pairs  316 corr(retained t-1, retained t) +0.061
+  i-auto code       pairs  172 corr(retained t-1, retained t) +0.388; corr(rows t, retained t-1) +0.218; corr(rows t, retained t) +0.265; retained t-1 | rows<8: 3.94, rows=8: 4.66; retained t | rows<8: 3.17, rows=8: 4.87
+  i-auto prose      pairs  326 corr(retained t-1, retained t) +0.079; corr(rows t, retained t-1) +0.067; corr(rows t, retained t) +0.036; retained t-1 | rows<8: 2.57, rows=8: 2.27; retained t | rows<8: 2.37, rows=8: 2.49
+  i-auto steps      pairs  130 corr(retained t-1, retained t) +0.369; corr(rows t, retained t-1) +0.189; corr(rows t, retained t) +0.319; retained t-1 | rows<8: 4.69, rows=8: 6.13; retained t | rows<8: 4.50, rows=8: 6.16
+  i-auto think      pairs  121 corr(retained t-1, retained t) +0.308; corr(rows t, retained t-1) +0.333; corr(rows t, retained t) +0.452; retained t-1 | rows<8: 4.45, rows=8: 6.68; retained t | rows<8: 4.45, rows=8: 6.43
+  i-auto prose_zh   pairs  415 corr(retained t-1, retained t) +0.039; corr(rows t, retained t-1) -0.157; corr(rows t, retained t) +0.114; retained t-1 | rows<8: 2.03, rows=8: 1.76; retained t | rows<8: 1.83, rows=8: 1.99
+  i-auto ctx_short  pairs  308 corr(retained t-1, retained t) +0.127; corr(rows t, retained t-1) +0.096; corr(rows t, retained t) +0.178; retained t-1 | rows<8: 2.74, rows=8: 2.36; retained t | rows<8: 2.45, rows=8: 2.66
+  i-auto ctx_long   pairs  342 corr(retained t-1, retained t) +0.108; corr(rows t, retained t-1) -0.095; corr(rows t, retained t) +0.031; retained t-1 | rows<8: 2.41, rows=8: 2.25; retained t | rows<8: 2.24, rows=8: 2.37
+  i-all, prose + prose_zh + ctx_short + ctx_long: mean retained of a cycle by the cycle before it
+    previous retained 1 : n  367 mean retained 2.237  share retaining 5 or more 3.3 %
+    previous retained 2 : n  427 mean retained 2.262  share retaining 5 or more 4.0 %
+    previous retained 3 : n  308 mean retained 2.584  share retaining 5 or more 8.8 %
+    previous retained 4 : n  146 mean retained 2.541  share retaining 5 or more 6.8 %
+    previous retained 5+: n   79 mean retained 2.684  share retaining 5 or more 13.9 %
+
+oracle on i-all with 1 row at the table's -7.993 ms: 33.415 ms/cycle, 5.250 ms a cycle less
+oracle on i-all with 1 row at the derived -9.568 ms: 33.071 ms/cycle, 5.594 ms a cycle less
+share of i-all cycles by retained: {1: 21.8, 2: 26.6, 3: 20.5, 4: 11.3, 5: 5.3, 6: 4.0, 7: 2.4, 8: 8.1}

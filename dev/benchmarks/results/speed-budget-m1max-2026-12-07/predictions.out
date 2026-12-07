@@ -1,0 +1,215 @@
+PREDICTIONS AND CEILINGS, M1 MAX SPEED PLAN (recomputed from the round's records)
+
+== 0. baselines (measured)
+3763 tokens: request 3938.20 ms = busy 3925.24 (99.67 %) + idle 3.75 (0.10 %) + host 9.21 (0.23 %); 955.5 tokens/s
+8008 tokens: request 8917.11 ms, busy 8890.86; 898.0 tokens/s
+
+== 1. findings checked against the files
+F1 two processes: proj-pair.a wall 168.58 s against 84.91 alone: 1.007 times one process's throughput
+F1 two processes: proj-pair.b wall 168.97 s against 84.91 alone: 1.005 times one process's throughput
+F2 hot-expert form: 3.11e+11 MAC/s; 30720 rows x 3145728 = 9.66e+10 MAC = 0.93 % of 1.04e+13
+F2 dense form beside a busy GPU, call alone: 128 rows 5.08e+11 (0.79 ms), 384 rows 1.22e+12 (0.99 ms), 1024 rows 2.18e+12 (1.48 ms), 1715 rows 2.81e+12 (1.92 ms), 2048 rows 2.9e+12 (2.22 ms)
+   line through the five widths: 0.71 ms + 0.728 us a row (marginal 4.32e+12 MAC/s); worst residual 0.04 ms
+   inside commands (L: 3.9 to 4.9 ms at 2048 rows): 1.31e+12 to 1.65e+12 MAC/s
+   hot-expert form over dense 2048, call against call: 1/9.3; by job, its evaluate step (2.24e+11 MAC/s) against the dense call inside commands: 1/5.9 to 1/7.4
+   GPU rates of the eight matrix classes: 3.16e+12 to 3.8e+12 MAC/s
+F2 CPU beside a busy GPU: 8.17e+11 (expert shape) to 9.48e+11 (GDN input shape) MAC/s
+F3 cycle 38.625 ms: target 81.5 %, draft 8.2 %, GPU idle 8.4 %, turnaround 0.76 ms (2.0 %)
+F4 group3: evaluate ends 10.23 ms before the cold buffer; classify waits 3.42 s a prompt; engine CPU 3.65 s against 0.06; request -9.05 / -10.91 ms against GPU-only (0.23 / 0.28 %)
+
+== 2. P1, exact work removal
+P1a 3763: A 94.998 + B 17.759 = 112.757 ms (2.863 % of the request); A less one 64-row tile a command 91.71 (2.33 %); with A + B free 983.7 tokens/s
+P1a 8008: A 256.439 + B 39.795 = 296.234 ms (3.322 % of the request); A less one 64-row tile a command 248.18 (2.78 %); with A + B free 928.9 tokens/s
+P1b hyper down at 2048 rows: plan takes prefill64 S2 1.3178 ms, fastest prefill64 S1 1.2255: gap 0.0923 ms; in situ over benchmark 1.031
+P1b hyper down at 1715 rows: plan takes prefill64 S4 1.1557 ms, fastest prefill64 S4 1.1557: gap 0.0000 ms; in situ over benchmark 1.020
+P1b ceiling: 80 dispatches at 2048 rows in a 3763-token prompt = 7.38 ms; 240 in an 8008-token prompt = 22.15 ms; the 1856-row command is not benchmarked
+P1c 3763: 51561 tiles and 176759 fragments a prompt; fitted passes 1272.7 ms = per tile 361.0 + per fragment 911.7; above every row in a full tile 102.8 ms; pairs of full tiles of one routed expert 13978 (27.1 % of tiles), worth 64 to 98 ms if a pair shared one read; the shared expert's 2320 left out
+P1c 8008: 107307 tiles and 373869 fragments a prompt; fitted passes 2679.7 ms = per tile 751.4 + per fragment 1928.3; above every row in a full tile 192.7 ms; pairs of full tiles of one routed expert 30814 (28.7 % of tiles), worth 142 to 216 ms if a pair shared one read; the shared expert's 5000 left out
+P1c check of the weight-read inference: an expert's two passes read 1.77 MB; 7.00 us a tile is 253 GB/s (384 at the three-term fit's 4.61 us); a fragment's 8 rows are 4.88e+12 MAC/s
+
+== 3. P2 and P3, a row share of the dense projections on the CPU and the ANE
+<<< p2-cpu-ceilings
+| at 3763 tokens   | GPU ms | GPU e12 |  CPU share % | ceiling ms | fp32 MB |
+|------------------|-------:|--------:|-------------:|-----------:|--------:|
+| GDN input        |  766.5 |    3.80 | 17.7 to 20.0 | 136 to 153 |    3083 |
+| attention input  |  190.2 |    3.76 | 17.8 to 20.1 |   34 to 38 |     755 |
+| GDN output       |  253.5 |    3.75 | 17.9 to 20.2 |   45 to 51 |    1007 |
+| attention output |   84.5 |    3.76 | 17.8 to 20.1 |   15 to 17 |     336 |
+| all four         | 1294.7 |         |              | 230 to 259 |    5180 |
+>>>
+
+P2 3763: planned, the top of its range (inputs, CPU 8.17e+11 as in a hot loop at 2048 rows, whole 64-row tiles, at least 1.0 ms of slack and 0.2 ms of boundaries a split operator, no late pickup, conversions free) 129.9 ms (3.30 %); a share not bound to tiles 139.5 ms; ceilings: inputs 169.6 to 191.4, all four 230.0 to 259.5 ms
+   the bottom of the range, the CPU's rate over 1.6 (section H, work after a slept runner): 65.1 ms (1.65 %)
+   between them: taken up 0.45 ms late 126.7; that and conversions at a tenth of the scalar loops 110.5; the rate of the one narrow measurement, 384 rows alone (6.87e+11) 97.5; the engine's scalar conversions in series 81.3; below the range, the rate halved 48.9 ms
+   CPU a prompt: products 0.68 s on 2 threads = 1.35 s (1.20 s at the bottom of the range); 80 forks, at each of which the runner spins 5 ms before it sleeps = 0.40 s
+   GDN input, 32 tiles: CPU takes 5 (320 rows, 10.06 ms) beside the GPU's 11.69 ms; 2.17 ms a step off 13.86
+   GDN input, 27 tiles: CPU takes 4 (256 rows, 8.05 ms) beside the GPU's 9.96 ms; 1.73 ms a step off 11.69
+   attention input, 32 tiles: CPU takes 5 (320 rows, 7.39 ms) beside the GPU's 8.70 ms; 1.61 ms a step off 10.32
+   attention input, 27 tiles: CPU takes 4 (256 rows, 5.92 ms) beside the GPU's 7.41 ms; 1.29 ms a step off 8.70
+P2 8008: planned, the top of its range (inputs, CPU 8.17e+11 as in a hot loop at 2048 rows, whole 64-row tiles, at least 1.0 ms of slack and 0.2 ms of boundaries a split operator, no late pickup, conversions free) 275.7 ms (3.09 %); a share not bound to tiles 298.6 ms; ceilings: inputs 358.9 to 404.9, all four 486.8 to 549.2 ms
+   the bottom of the range, the CPU's rate over 1.6 (section H, work after a slept runner): 162.3 ms (1.82 %)
+   between them: taken up 0.45 ms late 266.0; that and conversions at a tenth of the scalar loops 227.1; the rate of the one narrow measurement, 384 rows alone (6.87e+11) 227.1; the engine's scalar conversions in series 162.3; below the range, the rate halved 97.5 ms
+   CPU a prompt: products 1.43 s on 2 threads = 2.86 s (2.89 s at the bottom of the range); 160 forks, at each of which the runner spins 5 ms before it sleeps = 0.80 s
+conversion of a GDN-input row by the engine's scalar loops: 13.6 us against 31.5 (CPU at 8.17e+11), 15.6 to 19.5 us (ANE inside commands) and 8.9 us (the ANE's call alone) for the product itself
+the output projections inside one operator: the CPU's share of a 4.22 ms GDN output step is 0.75 to 0.85 ms, under the 1.2 ms of slack and boundary
+P2 with a layer as the window, 3763 tokens (theoretical; GDN input only; 2 chunks in one command): the CPU takes 41 to 61 % of the rows, 300 to 454 ms (7.6 to 11.5 %), for 4.6 to 4.3 s of CPU on 2 threads; rates 5.1e+11 to 8.17e+11
+P2 with a layer as the window, 8008 tokens (theoretical; GDN input only; 4 chunks in one command): the CPU takes 41 to 61 % of the rows, 633 to 958 ms (7.1 to 10.7 %), for 9.8 to 9.1 s of CPU on 2 threads; rates 5.1e+11 to 8.17e+11
+P3 shared expert, GPU cost a 3763-token prompt: 130.4 (L's microbenchmark), 132.4 (regression), 141.1 (a ninth of the row passes) = 3.31 to 3.58 %; 8008 tokens, a ninth: 297.3 ms (3.33 %)
+P3 shared expert, L's projection: 101.7 ms at 3763 tokens (87.5 to 111.9 over L's runs); the same rule at 8008 tokens: 214.2 ms; over the 39 layers P1a leaves: 99.2 (85.3 to 109.1) and 208.8 ms; its GPU cost over 39 layers 127.1 to 137.6 and 289.9 ms
+P3 shared expert through a host step instead (not planned): 2048 rows in and out by the scalar loops 7.82 ms; with the call inside commands 11.7 to 12.7 ms; with conversions 1.6 times as long 16.4 to 17.4 ms; L's windows 15.6 and 13.1 ms
+<<< p3-ane-ceilings
+| ceiling ms at 3763 | ANE 1.31 | ANE 1.65 | 1.31 + CPU | 1.65 + CPU | FP16 MB |
+|--------------------|---------:|---------:|-----------:|-----------:|--------:|
+| GDN input          |      197 |      232 |        286 |        312 |    1541 |
+| attention input    |       49 |       58 |         71 |         78 |     377 |
+| GDN output         |       66 |       77 |         95 |        104 |     503 |
+| attention output   |       22 |       26 |         32 |         35 |     168 |
+| all four           |      334 |      394 |        485 |        528 |    2590 |
+>>>
+
+   the rates are the shared expert's 2048-row call inside commands; the three units never ran together, and the sums only add their rates. For 8008 tokens: 707 to 833, with the CPU 1026 to 1116 ms
+   outer bound, the call alone (2.9e+12; no hand-off, no conversion; enters no build): all four 562 ms, with the CPU 653
+   GDN input at 1.31e+12: share 25.7 % = 527 of 2048 rows (441 of 1715); with the CPU the ANE's part is 21.7 % = 444 rows
+   GDN input at 1.65e+12: share 30.3 % = 621 of 2048 rows (520 of 1715); with the CPU the ANE's part is 25.8 % = 529 rows
+   a GDN-input call of 444 to 621 rows at the line above, if time followed the work: 3.4 to 4.4 ms
+memory, MB: fp32 copies for the CPU 3838 (inputs) or 5180 (all four); FP16 weights of the ANE's programs 2590 (all four) and 252 (shared expert); target files 35.22 GB of which the PLE table 12.80 GB by its tensors (11.5 GB in the option's text), so 22.42 GB = 20.88 GiB resident; the draft 0.79 GB; --max-memory 36G is 38.65 GB
+<<< memory-builds
+| weights held, GiB       |  adds |  held | under 36G |
+|-------------------------|------:|------:|----------:|
+| B0 and B1               |       | 21.82 |     14.18 |
+| B2: shared expert, FP16 |  0.23 | 22.06 |     13.94 |
+| B3: P2, fp32 inputs     |  3.57 | 25.63 |     10.37 |
+| every row share         |  3.66 | 29.29 |      6.71 |
+| B0, the PLE table whole | 11.71 | 33.53 |      2.47 |
+| B3, the PLE table whole | 11.71 | 37.34 |     -1.34 |
+>>>
+
+   load time: the shared expert's 40 programs 2.6 s cold, 0.5 to 0.6 s warm (section L); P2's fp32 copies and the projection programs not measured
+
+== 4. P4, studies (class times, measured)
+attention itself (sparse split + reduce): 399.6 ms (10.18 % of busy) at 3763; 1396.7 ms (15.71 %) at 8008
+attention: QSA block index: 32.9 ms (0.84 % of busy) at 3763; 91.8 ms (1.03 %) at 8008
+GDN mixer: recurrent scan: 219.0 ms (5.58 % of busy) at 3763; 464.4 ms (5.22 %) at 8008
+everything but attention itself and QSA: 0.928 ms a token at 3763, 0.924 at 8008
+<<< pps-levers
+| * = study              |   3763: ms |          % |     8008: ms |          % |
+|------------------------|-----------:|-----------:|-------------:|-----------:|
+| P1a layer 39           |      112.8 |       2.86 |        296.2 |       3.32 |
+| P1b hyper down plan    |        7.4 |       0.19 |         22.2 |       0.25 |
+| P1c tile tails *       |  85 to 103 | 2.2 to 2.6 |        192.7 |       2.16 |
+| P1c 64-row tiles *     |   64 to 98 | 1.6 to 2.5 |   142 to 216 | 1.6 to 2.4 |
+| P2 CPU, two inputs     | 170 to 191 | 4.3 to 4.9 |   359 to 405 | 4.0 to 4.5 |
+| P2 CPU, all four       | 230 to 259 | 5.8 to 6.6 |   487 to 549 | 5.5 to 6.2 |
+| P2 CPU, layer window * | 300 to 454 |    8 to 12 |   633 to 958 |    7 to 11 |
+| P3 shared expert       | 130 to 141 | 3.3 to 3.6 |        297.3 |       3.33 |
+| P3 ANE + CPU, four     | 485 to 528 |   12 to 13 | 1026 to 1116 |   12 to 13 |
+| P4 attention, QSA *    |      432.5 |      10.98 |       1488.5 |      16.69 |
+| P4 GDN scan *          |      219.0 |       5.56 |        464.4 |       5.21 |
+>>>
+
+== 5. PPS by cumulative build
+ceilings at 3763 tokens are sums of: P1a 112.8 + P1b 7.4; the shared expert's GPU cost over 39 layers 127.1 to 137.6; the four projections shared with the CPU at 9.48e+11, less layer 39's query segment and output projection, 254.4; in the last row with the ANE inside commands as well, 475.2 to 517.2
+ceilings at 3763 tokens, lower ends (the least estimate of the shared expert's cost; the ANE at 1.31e+12): B2 247, B3 502, every row share 723 ms (1170 tokens/s, +22.5 %)
+ceilings at 8008 tokens, lower ends (the least estimate of the shared expert's cost; the ANE at 1.31e+12): B2 608, B3 1147, every row share 1614 ms (1097 tokens/s, +22.1 %)
+<<< pps-builds
+| build               |  ms |   PPS |    % | ceiling |  PPS |     % |   GiB |
+|---------------------|----:|------:|-----:|--------:|-----:|------:|------:|
+| B0 at 3763          |   0 | 955.5 |      |         |      |       | 21.82 |
+| B1: P1              |  92 |   978 | +2.4 |     120 |  986 |  +3.1 | 21.82 |
+| B2: + shared expert | 191 |  1004 | +5.1 |     258 | 1022 |  +7.0 | 22.06 |
+| B3: + P2, low       | 256 |  1022 | +7.0 |         |      |       | 25.63 |
+| B3: + P2, high      | 321 |  1040 | +8.9 |     512 | 1098 | +14.9 | 25.63 |
+| every row share     |     |       |      |     775 | 1190 | +24.5 | 29.29 |
+| B0 at 8008          |   0 | 898.0 |      |         |      |       | 21.82 |
+| B1: P1              | 248 |   924 | +2.9 |     318 |  931 |  +3.7 | 21.82 |
+| B2: + shared expert | 457 |   947 | +5.4 |     608 |  964 |  +7.3 | 22.06 |
+| B3: + P2, low       | 619 |   965 | +7.5 |         |      |       | 25.63 |
+| B3: + P2, high      | 733 |   978 | +9.0 |    1147 | 1031 | +14.8 | 25.63 |
+| every row share     |     |       |      |    1703 | 1110 | +23.6 | 29.29 |
+>>>
+
+left out: a hyper-connection projection lasts 1.14 to 1.27 ms a dispatch, against 1.2 ms of slack and boundary a split operator
+
+== 6. TPS
+T1a layer break: -2.22 % decode time on the same text and cycles (8 pairs, -1.10 to -3.23; sd 0.67); 0.82 ms a cycle over the pairs' 950 cycles
+    by prompt, ms a cycle: code 1.13, prose 0.84, steps 0.79, ctx_long 0.64; think, prose_zh and ctx_short were not run without the break
+    in the same four sessions, ms a cycle with the break and without: gaps between buffers 1.65 and 0.03 (-1.63); target GPU 31.93 and 32.53 (+0.60); PLE wait 1.11 and 1.26 (+0.15); draft GPU 3.21 and 3.25 (+0.04); period 38.57 and 37.75 (-0.82); target buffers 42 and 3
+T1b PLE rows cached, the same text run again under all: -1.99 % (21 pairs, -3.96 to 0.24), 0.755 ms a cycle as the mean of pairs, 0.84 weighted by cycles
+    i-auto: PLE wait 1.420 ms (3.68 %), gaps between buffers 1.721 ms (4.46 %) of 38.625
+    i-all: PLE wait 1.560 ms (4.03 %), gaps between buffers 1.684 ms (4.35 %) of 38.665
+    PLE table in memory: -2.58 % ms a cycle
+    control, nothing changed about the PLE: -2.03 % ms a cycle
+T1c steps over 8 rows: 47 of 1828 i-auto cycles; 631.3 ms above their prompts' 8-row median (0.89 % of decode time, 0.345 ms a cycle); they retained 23 tokens past the eighth row, worth 142.1 ms at their prompts' ms a token; net 489.3 ms (0.69 %, 0.268 ms a cycle)
+    by prompt, cycles over 8 rows and net share of that prompt's decode time: code 8 of 174 (1.52 %), prose 2 of 328 (0.24 %), steps 13 of 132 (3.31 %), think 22 of 123 (3.15 %), ctx_short 2 of 310 (0.23 %)
+    16-row cycles: 36, of them 5 retained more than 8 rows, 23 tokens past the eighth, 0.64 a cycle
+    a 16-row cycle against an 8-row one, pooled medians: +13.59 ms (+13.49 with the prompt held, decode-bounds report)
+T2 rows chosen against rows retained under auto, correlation by prompt: code +0.26, prose +0.04, steps +0.31, think +0.45, prose_zh +0.13, ctx_short +0.18, ctx_long +0.04
+T2 cost of a cycle by rows less its 8-row cost, ms: 1: -9.57, 2: -6.53, 3: -4.80, 4: -4.44, 5: -3.16, 6: -2.21, 7: -1.03, 8: +0.00
+<<< tps-policies
+| prompt    | rej. % | i-all | oracle | gain % | 1 as 2 | no lane |  fixed N |
+|-----------|-------:|------:|-------:|-------:|-------:|--------:|---------:|
+| code      |   46.8 | 111.1 |  124.5 |  +12.1 |  +11.2 |    +9.0 |  8: +0.0 |
+| prose     |   67.5 |  67.6 |   80.4 |  +18.9 |  +16.7 |   +13.4 |  4: +6.4 |
+| steps     |   24.8 | 153.3 |  162.0 |   +5.7 |   +5.6 |    +4.5 |  8: +0.0 |
+| think     |   22.6 | 162.8 |  171.7 |   +5.4 |   +5.2 |    +4.2 |  8: -0.1 |
+| prose_zh  |   75.4 |  53.1 |   66.1 |  +24.5 |  +19.3 |   +15.9 | 4: +11.0 |
+| ctx_short |   67.1 |  69.3 |   82.5 |  +19.0 |  +16.8 |   +13.5 |  4: +7.6 |
+| ctx_long  |   68.6 |  60.4 |   71.1 |  +17.6 |  +15.4 |   +12.5 |  4: +7.5 |
+| pooled    |   60.8 |  81.1 |   94.9 |  +16.9 |  +14.6 |   +11.9 |          |
+>>>
+
+T2 oracle, pooled: 5.59 ms a cycle less (14.5 % of 38.665); with the 1-row cost set to the 2-row cost 4.93 ms (12.8 %); rows rejected under auto 58.9 %; retained a cycle 3.14 under all; fixed N counts rows retained, at most 2 fewer than the 800 tokens of a prompt
+    what the oracle rests on: cycles retaining 1, 2 or 3 rows are 69.0 % of cycles (21.8 % retain 1) and give 4.81 of its 5.59 ms (86 %); their costs are derived (1 row) or medians of 7 and 4 cycles (2 and 3 rows); 8.1 % of cycles retain all 8
+T2 rows of no lane, pooled: at most 0.843 ms a row not retained (the expert passes' 11.68 ms at 8 rows less 5.78 at 1, over 7 rows), 4.10 ms a cycle (10.6 %), +11.9 % tokens/s; with the layer break gone too +14.6 %, the oracle +19.9 %
+    target GPU time alone beyond the retained rows: 16.6 % (auto), 16.2 % (all) of target GPU time
+    served auto against always 8: -0.97 % tokens/s, mean over prompts; the instrumented always-8 session against the served one, by prompt: code -2.3, prose -3.9, steps -0.1, think +1.6, prose_zh -1.5, ctx_short -1.2, ctx_long -3.5 %
+T3 above weight traffic alone, then above traffic and the 4 us floor, ms: expert passes 6.61 and 6.29; dense projections (81 dispatches) 2.24 and 1.92; hyper down 2.06 and 1.74
+<<< tps-levers
+| lever, of a 38.6 ms cycle      |   ms a cycle |            % |    basis |
+|--------------------------------|-------------:|-------------:|---------:|
+| T1a layer break, by accounting | 1.68 to 1.72 |   4.4 to 4.5 | measured |
+| T1a layer break, removed       |         0.82 |          2.1 |  derived |
+| T1b PLE wait, whole            | 1.42 to 1.56 |   3.7 to 4.0 | measured |
+| T1b PLE wait, rows cached      |         0.75 |          2.0 | measured |
+| T1c steps over 8 rows, gross   |         0.35 |          0.9 |  derived |
+| T1c steps over 8 rows, net     |         0.27 |          0.7 |  derived |
+| T2 rows as the oracle picks    | 4.93 to 5.59 | 12.8 to 14.5 |  derived |
+| T2 rejected rows of no lane    |         4.10 |         10.6 |  derived |
+| T3 expert passes, above both   |         6.29 |         16.3 | inferred |
+| T3 dense projections, the same |         1.92 |          5.0 |  derived |
+| T3 hyper down, the same        |         1.74 |          4.5 |  derived |
+| T3 dispatch floor, 1085 x 4 us |         4.34 |         11.2 |  derived |
+| T3 stream norms, whole         |         1.74 |          4.5 | measured |
+| T3 table preparation, whole    | 0.38 to 0.64 |   1.0 to 1.6 | measured |
+| ANE or CPU: the anchor row     | 1.00 to 1.20 |   2.6 to 3.1 |  derived |
+>>>
+
+<<< tps-builds
+| prompt    | B0 tok/s | B1 low | planned | + T1b | no lane % | oracle % |
+|-----------|---------:|-------:|--------:|------:|----------:|---------:|
+| code      |    119.2 |  120.6 |   122.0 | 124.1 |     +11.6 |    +14.8 |
+| prose     |     67.6 |   68.3 |    69.1 |  70.6 |     +16.2 |    +22.0 |
+| steps     |    152.0 |  153.7 |   155.4 | 157.7 |      +6.8 |     +8.1 |
+| think     |    162.5 |  164.3 |   166.2 | 168.1 |      +6.6 |     +7.9 |
+| prose_zh  |     52.2 |   52.7 |    53.3 |  55.3 |     +19.0 |    +28.0 |
+| ctx_short |     67.2 |   67.9 |    68.7 |  70.4 |     +16.4 |    +22.1 |
+| ctx_long  |     62.2 |   62.9 |    63.6 |  64.6 |     +15.1 |    +20.5 |
+| mean, %   |          |   +1.1 |    +2.3 |  +4.4 |     +13.1 |    +17.6 |
+>>>
+
++ T1b applies the decode time measured with the PLE rows cached, %, by prompt: code -1.7, prose -2.2, steps -1.4, think -1.2, prose_zh -3.5, ctx_short -2.4, ctx_long -1.6; mean -2.0
+PLE wait as a share of the i-auto cycle, %, by prompt (T1b's ceiling): code 3.4, prose 4.0, steps 2.1, think 1.4, prose_zh 4.8, ctx_short 3.5, ctx_long 3.8
+T1a planned 2.22 % of decode time on the same work; stop line at half, 1.11 %
+T2 gate (this plan's choice): the replay must predict at least +5 % tokens/s pooled against always 8 and no prompt kind below -1 %; the bounds are +11.9 % (rows of no lane) and +14.6 to +16.9 % (the oracle)
+<<< pps-stop-rules
+| build and stage   | planned ms, 3763 |       8008 |          stop below, ms |
+|-------------------|-----------------:|-----------:|------------------------:|
+| B1, P1            |               92 |        248 |                46 / 124 |
+| B2, shared expert |               99 |        209 |                50 / 104 |
+| B3, P2            |        65 to 130 | 162 to 276 | half its probe's figure |
+>>>
+
+== 7. noise floors for the comparison (measured)
+TPS: same text and cycles under all, pair differences mean -0.15 %, sd 0.74 (21 pairs, -1.37 to 1.71), so 8 pairs resolve 0.5 %; as served, cv 2.8 to 4.3 % over 15 runs a prompt, so twice the standard error of the difference of two 15-run means is 2.0 to 3.2 %, of two 24-run means 1.6 to 2.5 %
+    two 24-run means resolve, %, by prompt: code 2.3, prose 2.5, steps 2.1, think 1.6, prose_zh 1.8, ctx_short 2.2, ctx_long 1.6; the mean over the seven prompts of their differences 0.8; B1 is planned at +2.27 % and at least +1.11 %
+PPS: session means of GPU-only within 1.76 ms (unsplit sessions) and 2.38 ms (the unmodified binary), 3.71 ms for the long prompt (budget report; reproduced by the checker)

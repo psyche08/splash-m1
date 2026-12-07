@@ -224,6 +224,8 @@ drop the merge round trip (higher risk), removing the signal-only buffer, and
 vectorising the conversions to leave room for a larger hot set. The first was
 built in the afternoon (H, I; ef7d665c); the other two are still not built.
 
+The time budget of prefill and decode taken on the night of 2026-12-07, and one plan for PPS and TPS sized from it: [m1max-speed-budget-and-plan.md](m1max-speed-budget-and-plan.md).
+
 ## G. Caveats
 
 - Machine speed drifts between rounds: GPU-only was 957.4 PPS on 2026-12-06,

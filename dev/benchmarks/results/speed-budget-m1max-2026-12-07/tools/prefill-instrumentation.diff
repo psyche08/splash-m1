@@ -1,0 +1,319 @@
+diff --git a/runtime/engine/NativeRuntime.cpp b/runtime/engine/NativeRuntime.cpp
+index ad292421..cc74937d 100644
+--- a/runtime/engine/NativeRuntime.cpp
++++ b/runtime/engine/NativeRuntime.cpp
+@@ -12,6 +12,8 @@
+ #include <variant>
+ #include <vector>
+ 
++#include "R6Log.hpp"
++
+ namespace splash::engine {
+ 
+ uint64_t systemUnixMicros() noexcept {
+@@ -408,6 +410,8 @@ void NativeRuntime::started(uint64_t requestId, const engine::StartFound &found,
+                             uint32_t lane) {
+   RequestTelemetry &telemetry = telemetry_.at(requestId);
+   telemetry.startedMilliseconds = config_.monotonicMilliseconds();
++  r6::line("request_started", {{"at", r6::now()}, {"started_ms", *telemetry.startedMilliseconds},
++                               {"arrived_ms", telemetry.arrivedMilliseconds}, {"request", double(requestId)}});
+   send(protocol::StartEvent{requestId, lane, found.matchedPromptTokens, found.prefixTokens,
+                             found.stateSource, found.lostState, found.reuseEnd, found.reuseEndTokens});
+ }
+@@ -440,6 +444,7 @@ void NativeRuntime::tokens(uint64_t requestId,
+   double now = config_.monotonicMilliseconds();
+   if (!telemetry.firstTokenMilliseconds) {
+     telemetry.firstTokenMilliseconds = now;
++    r6::line("first_token", {{"at", r6::now()}, {"first_ms", now}, {"request", double(requestId)}});
+     // What held it: the engine's parts, and the rest of its TTFT (the
+     // host, admission, idle).
+     TtftParts &parts = telemetry.ttftParts;
+diff --git a/runtime/metal/MetalBackend.mm b/runtime/metal/MetalBackend.mm
+index 1262a27d..1c6a6ec8 100644
+--- a/runtime/metal/MetalBackend.mm
++++ b/runtime/metal/MetalBackend.mm
+@@ -20,6 +20,8 @@
+ #include <chrono>
+ #include <cmath>
+ #include <condition_variable>
++#include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <deque>
+ #include <filesystem>
+@@ -161,6 +163,46 @@ constexpr auto kTicketWaitSlice = std::chrono::seconds(1);
+ // The queue's outstanding command buffers; a command takes one, and one more
+ // per buffer its event steps add (addedBuffers).
+ constexpr NSUInteger kMaximumCommandBuffers = 512;
++
++// ---- Round 6 measurement instrumentation (this worktree only) ----
++struct R6Config {
++    std::FILE *log = nullptr;
++    bool all = false;
++    std::vector<std::string> isolate, before;
++    NSUInteger queueBuffers = kMaximumCommandBuffers;
++    [[nodiscard]] bool splits() const noexcept { return all || !isolate.empty() || !before.empty(); }
++    // 0: no boundary, 1: a buffer starts before the dispatch, 2: the dispatch has a buffer of its own.
++    [[nodiscard]] int split(std::string_view name) const noexcept {
++        if (all) return 2;
++        for (const std::string &part : isolate)
++            if (name.find(part) != std::string_view::npos) return 2;
++        for (const std::string &part : before)
++            if (name.find(part) != std::string_view::npos) return 1;
++        return 0;
++    }
++};
++const R6Config &r6Config() {
++    static const R6Config config = [] {
++        R6Config made;
++        if (const char *path = std::getenv("SPLASH_R6_BUFFER_LOG"); path && *path) made.log = std::fopen(path, "a");
++        if (const char *split = std::getenv("SPLASH_R6_SPLIT"); split && *split) {
++            const std::string_view text(split);
++            for (size_t start = 0; start <= text.size();) {
++                const size_t comma = std::min(text.find(',', start), text.size());
++                const std::string_view item = text.substr(start, comma - start);
++                if (item == "*") made.all = true;
++                else if (item.starts_with('^') && item.size() > 1) made.before.emplace_back(item.substr(1));
++                else if (!item.empty()) made.isolate.emplace_back(item);
++                start = comma + 1;
++            }
++        }
++        if (const char *count = std::getenv("SPLASH_R6_QUEUE"); count && *count)
++            made.queueBuffers = static_cast<NSUInteger>(std::strtoul(count, nullptr, 10));
++        return made;
++    }();
++    return config;
++}
++constexpr size_t kR6SplitDispatches = 100;
+ // The most loads host_step_wait spins for through an awake step: 60-190 ms on
+ // the M5 Max (0.23-0.71 us a load), longer than nearly every step's work.
+ // The spin check bounds its spins by their release (hostStepCheckLoads).
+@@ -993,6 +1035,48 @@ struct CommandTicket::State {
+     bool outOfMemory = false;
+     bool completed = false;
+     bool released = false;
++    // Round 6: each dispatch's command buffer and pipeline, each buffer's
++    // commit on the host clock, and the end of the command's encoding.
++    std::vector<std::pair<uintptr_t, std::string>> r6Dispatches;
++    std::vector<std::pair<uintptr_t, double>> r6Commits;
++    double r6EncodeEnd = 0.0;
++
++    void r6Write(id<MTLCommandBuffer> command, double wallEndSeconds) {
++        const R6Config &r6 = r6Config();
++        if (!r6.log) return;
++        std::ostringstream line;
++        line << std::fixed << std::setprecision(7) << "{\"seq\":" << sequence << ",\"dispatches\":" << r6Dispatches.size()
++             << ",\"commit_start\":"
++             << std::chrono::duration<double>(wallStart.time_since_epoch()).count() << ",\"encode_end\":" << r6EncodeEnd
++             << ",\"done\":" << wallEndSeconds << ",\"buffers\":[";
++        size_t next = 0;
++        const auto buffer = [&](id<MTLCommandBuffer> one, bool first) {
++            const uintptr_t key = reinterpret_cast<uintptr_t>((__bridge void *)one);
++            double committed = 0.0;
++            for (const auto &[at, seconds] : r6Commits)
++                if (at == key) committed = seconds;
++            line << (first ? "" : ",") << "{\"gs\":" << one.GPUStartTime << ",\"ge\":" << one.GPUEndTime << ",\"ks\":"
++                 << one.kernelStartTime << ",\"ke\":" << one.kernelEndTime << ",\"c\":" << committed << ",\"p\":[";
++            bool any = false;
++            for (; next < r6Dispatches.size() && r6Dispatches[next].first == key; ++next) {
++                line << (any ? "," : "") << '"' << r6Dispatches[next].second << '"';
++                any = true;
++            }
++            line << "]}";
++        };
++        bool first = true;
++        for (id<MTLCommandBuffer> earlier : leadingCommands) {
++            buffer(earlier, first);
++            first = false;
++        }
++        buffer(command, first);
++        line << "],\"unplaced\":" << r6Dispatches.size() - next << "}\n";
++        const std::string text = line.str();
++        static std::mutex mutex;
++        const std::lock_guard hold(mutex);
++        std::fwrite(text.data(), 1, text.size(), r6.log);
++        std::fflush(r6.log);
++    }
+ 
+     void finishCommand(id<MTLCommandBuffer> command) {
+         auto wallEnd = AwakeClock::now();
+@@ -1054,6 +1138,8 @@ struct CommandTicket::State {
+         }
+ 
+         finish(timing, std::move(error), host.empty() && failed && commandOutOfMemory(failed.error));
++        // Round 6: after the completion's notice, on this callback's thread.
++        r6Write(command, std::chrono::duration<double>(wallEnd.time_since_epoch()).count());
+     }
+ 
+     void finish(CommandTiming result, std::string failure, bool failedOutOfMemory) {
+@@ -2090,11 +2176,15 @@ struct MetalBackend::Impl {
+                 ticketState->wallStart = wallStart;
+                 // Commits a buffer whose encoding ended, once every host step
+                 // before it returned (HostSteps).
++                const R6Config &r6 = r6Config();
+                 const auto commitEncoded = [&](id<MTLCommandBuffer> buffer) {
+                     if (const std::shared_ptr<HostSteps> &steps = ticketState->hostSteps)
+                         steps->commitAfter(buffer, steps->steps.size());
+                     else
+                         [buffer commit];
++                    if (r6.log)
++                        ticketState->r6Commits.emplace_back(reinterpret_cast<uintptr_t>((__bridge void *)buffer),
++                                                            awakeSeconds());
+                 };
+                 // Encodes a part's dispatches, which index `tables`, and the
+                 // event steps between them into `command` and the buffers the
+@@ -2172,10 +2262,33 @@ struct MetalBackend::Impl {
+                     __unsafe_unretained id<MTLBuffer> buffers[kBufferArgumentEntries];
+                     NSUInteger offsets[kBufferArgumentEntries];
+                     EncoderResidency encoderResidency(encoderStamps, tables);
++                    // Round 6: forced buffer boundaries, in a command of breaks alone.
++                    const bool r6Splits = r6.splits() && dispatches.size() >= kR6SplitDispatches &&
++                                          std::ranges::all_of(events, [](const EventStep &event) {
++                                              return event.kind == EventStep::Kind::Break;
++                                          });
++                    bool r6Alone = false;
+                     for (size_t index = 0; index < dispatches.size(); ++index) {
+                         encodeSteps(index);
+                         const PreparedDispatch &item = dispatches[index];
+                         const ComputeDispatch &dispatch = *item.source;
++                        if (r6Splits) {
++                            const int kind = r6.split(dispatch.pipelineName);
++                            if (encoder && (kind || r6Alone)) {
++                                [encoder endEncoding];
++                                encoder = nil;
++                                leading.push_back(command);
++                                commitEncoded(command);
++                                command = [queue commandBuffer];
++                                if (!command) {
++                                    failEncoding("unable to create Metal command buffer");
++                                }
++                            }
++                            r6Alone = kind == 2;
++                        }
++                        if (r6.log)
++                            ticketState->r6Dispatches.emplace_back(reinterpret_cast<uintptr_t>((__bridge void *)command),
++                                                                   dispatch.pipelineName);
+                         if (!encoder) {
+                             encoder = [command computeCommandEncoder];
+                             if (!encoder) {
+@@ -2276,6 +2389,11 @@ struct MetalBackend::Impl {
+                     }
+                 }
+                 ticketState->leadingCommands = leading;
++                if (r6.log) {
++                    ticketState->r6EncodeEnd = awakeSeconds();
++                    ticketState->r6Commits.emplace_back(reinterpret_cast<uintptr_t>((__bridge void *)command),
++                                                        ticketState->r6EncodeEnd);
++                }
+ 
+                 // Driver callbacks only complete the ticket. Device-wide memory
+                 // telemetry is sampled on the host when consuming the result. The
+@@ -2542,7 +2660,7 @@ MetalBackend::MetalBackend(std::string metallibPath, double residencyKeepAliveSe
+         // 64-layer prefill with a Neural Engine step each would wait on
+         // itself.
+         impl_->queue = [impl_->device
+-            newCommandQueueWithMaxCommandBufferCount:kMaximumCommandBuffers];
++            newCommandQueueWithMaxCommandBufferCount:r6Config().queueBuffers];
+         if (!impl_->queue) {
+             throw MetalBackendError("unable to create Metal command queue");
+         }
+diff --git a/runtime/model/Qwen4ExpTarget.cpp b/runtime/model/Qwen4ExpTarget.cpp
+index b2cfaa7b..053c4db9 100644
+--- a/runtime/model/Qwen4ExpTarget.cpp
++++ b/runtime/model/Qwen4ExpTarget.cpp
+@@ -17,6 +17,8 @@
+ #include <utility>
+ #include <variant>
+ 
++#include "R6Log.hpp"
++
+ namespace splash::model {
+ namespace {
+ 
+@@ -125,7 +127,9 @@ std::vector<metal::MetalBuffer> Qwen4ExpTarget::addPrefill(metal::CommandGraph &
+       step.laneBlocks = steps_.verifyBlocks(std::span(positions).first(d->step.lanes));
+     } else {
+       step.scratch = steps_.prefillScratch(index);
++      const double r6Before = r6::now();
+       step.blocks = begins ? steps_.preparePrefill(index, chunks[index]) : steps_.prefillBlocks(index, chunks[index]);
++      r6::line("ple_prepare", {{"from", r6Before}, {"to", r6::now()}, {"rows", double(chunks[index].rows)}});
+     }
+     step.ffn = {.input = step.buffers.normalized,
+                 .residual = step.scratch.zeros,
+@@ -136,8 +140,12 @@ std::vector<metal::MetalBuffer> Qwen4ExpTarget::addPrefill(metal::CommandGraph &
+       step.ffn.laneRows = step.buffers.laneRows;
+     }
+   }
++  const double r6Ahead = r6::now();
+   if (begins && !chunks.front().decode) steps_.readAhead(chunks);
+-  return addPrefillLayers(std::span(steps), *this, layers);
++  const double r6Layers = r6::now();
++  std::vector<metal::MetalBuffer> r6Outputs = addPrefillLayers(std::span(steps), *this, layers);
++  r6::line("prefill_layers", {{"ahead_from", r6Ahead}, {"ahead_to", r6Layers}, {"layers_to", r6::now()}});
++  return r6Outputs;
+ }
+ 
+ ops::PreparedInput Qwen4ExpTarget::addMix(PrefillStep &step, const Qwen4HyperWeights &hyper,
+diff --git a/runtime/model/Runtime.cpp b/runtime/model/Runtime.cpp
+index 8e2482be..c777bc68 100644
+--- a/runtime/model/Runtime.cpp
++++ b/runtime/model/Runtime.cpp
+@@ -52,6 +52,8 @@
+ #include <string>
+ #include <string_view>
+ #include <unordered_map>
++
++#include "R6Log.hpp"
+ #include <utility>
+ #include <vector>
+ 
+@@ -3878,6 +3880,7 @@ std::unique_ptr<ModelBatchTicket>
+ Runtime::prefillAsync(const BatchPlan &plan,
+                       std::span<const ModelBatchItem> items,
+                       std::function<void()> completion) {
++  const double r6Entered = r6::now();
+   impl_->requireCommand(plan, items);
+   validatePlan(plan, items, WorkKind::Prefill);
+   if (plan.decodeStage != DecodeStage::Regular) {
+@@ -3903,7 +3906,9 @@ Runtime::prefillAsync(const BatchPlan &plan,
+   }
+   const std::shared_ptr<SpilledKvReads> reads = impl_->prefillReads(items, layers);
+   CommandGraph encodes;
++  const double r6Reads = r6::now();
+   const auto outputs = impl_->encodePrefillGraph(graph, encodes, items, entries, *reads, layers);
++  const double r6Graph = r6::now();
+   impl_->recordGraph(Impl::GraphSite::Prefill, graph);
+   // A state captured inside the command starts from the lane's context
+   // window as the command finds it, whose older rows the command's own rows
+@@ -3919,6 +3924,15 @@ Runtime::prefillAsync(const BatchPlan &plan,
+   Impl *impl = impl_.get();
+   auto finish = [impl, entries, outputs, draws, reads, layers, ends,
+                  items = std::move(copiedItems)](CommandTiming &timing) mutable {
++    // Round 6: the completion's start and end on the host clock.
++    struct R6Finish {
++      double entered = r6::now();
++      double wall, gpu, buffers;
++      ~R6Finish() {
++        r6::line("prefill_finish", {{"entered", entered}, {"left", r6::now()}, {"wall", wall}, {"gpu", gpu},
++                                    {"buffers", buffers}});
++      }
++    } r6Finish{.wall = timing.wallSeconds, .gpu = timing.gpuSeconds, .buffers = timing.bufferSeconds};
+     // A chunk whose Neural Engine work failed holds no usable outputs, and
+     // the split has stopped: the GPU runs the chunk again alone, which
+     // computes what it would have the first time. Nothing of the chunk is
+@@ -4137,8 +4151,15 @@ Runtime::prefillAsync(const BatchPlan &plan,
+                                      plan.passes - plan.pass),
+                   impl_->model.expertStore(), reads);
+   std::unique_ptr<ModelBatchTicket> ticket;
++  const double r6Submit = r6::now();
+   if (encodes.empty()) {
+     ticket = std::make_unique<DeferredMetalTicket>(submit({}), std::move(finish), std::move(count));
++    uint32_t r6Rows = 0;
++    for (const ModelBatchItem &item : items) r6Rows += item.tokenCount;
++    r6::line("prefill_submit", {{"entered", r6Entered}, {"reads", r6Reads}, {"graph", r6Graph}, {"submit", r6Submit},
++                                {"submitted", r6::now()}, {"rows", double(r6Rows)},
++                                {"position", double(items.front().logicalPosition)},
++                                {"first_layer", double(layers.first)}, {"end_layer", double(layers.end)}});
+   } else {
+     // The images' encodes, seconds of GPU work on a small GPU, run as a
+     // command of their own, and the command is submitted once they have
