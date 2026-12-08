@@ -244,6 +244,10 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
       if (value != "auto" && value != "all")
         throw UsageError("--verify-rows requires auto or all");
       result.verifyRows = value == "all" ? model::VerifyRows::All : model::VerifyRows::Auto;
+    } else if (option == "--decode-breaks") {
+      if (value != "layer" && value != "lane")
+        throw UsageError("--decode-breaks requires layer or lane");
+      result.decodeBreaks = value == "lane" ? model::DecodeBreaks::Lane : model::DecodeBreaks::Layer;
     } else if (option == "--max-concurrent-requests") {
       if (!parsePositive(value, result.lanes) || result.lanes > model::ExecutionLimits::maximumBatchWidth)
         throw UsageError("--max-concurrent-requests requires an integer in [1, " +

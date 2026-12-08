@@ -148,6 +148,9 @@ struct RuntimeContext final {
   // The lanes its arenas hold, the most requests it runs at once, as its
   // start chose them (QwenTargetGeometry::lanes).
   uint32_t lanes = ExecutionLimits::defaultLanes;
+  // Where a decode step's layers end their command buffers on Apple7/8
+  // (--decode-breaks).
+  DecodeBreaks decodeBreaks = DecodeBreaks::Layer;
 };
 
 // What the step costs a start's decode warmups measure follow

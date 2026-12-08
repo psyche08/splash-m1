@@ -1220,6 +1220,19 @@ SERVE_OPTIONS = (
         engine=EngineArgument("--verify-rows"),
     ),
     ServeOption(
+        "--decode-breaks",
+        "requests",
+        dict(
+            choices=("layer", "lane"),
+            default="layer",
+            help="where a decode step's layers end their GPU command buffers "
+            "on M1 and M2 (default: layer, after every layer, as a prompt's "
+            "do to leave display work room; lane, after each request's share "
+            "of the layers, so a step of one request runs in one)",
+        ),
+        engine=EngineArgument("--decode-breaks"),
+    ),
+    ServeOption(
         "--allow-idle-sleep",
         "requests",
         dict(

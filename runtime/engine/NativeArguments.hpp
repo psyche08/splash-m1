@@ -107,6 +107,9 @@ struct NativeArguments final {
   // --verify-rows auto|all: the rows of the draft's block a decode
   // cycle verifies (RuntimeResourcesConfig::verifyRows).
   model::VerifyRows verifyRows = model::VerifyRows::Auto;
+  // --decode-breaks layer|lane: where a decode step's layers end their
+  // command buffers on Apple7/8 (RuntimeResourcesConfig::decodeBreaks).
+  model::DecodeBreaks decodeBreaks = model::DecodeBreaks::Layer;
   // --max-concurrent-requests REQUESTS: the lanes the runtime runs, 1 to
   // ExecutionLimits::maximumBatchWidth (RuntimeResourcesConfig::lanes).
   uint32_t lanes = model::ExecutionLimits::defaultLanes;

@@ -156,7 +156,7 @@ void printUsage(std::string_view executable) {
       " [--activations auto|bf16] [--weights original|auto] [--relaunch-context TOKENS]"
       " [--ple-memory BYTES|auto|off]"
       " [--expert-memory BYTES|auto|off] [--sparse-kv-memory BYTES|auto]"
-      " [--kv-spill always] [--verify-rows auto|all]"
+      " [--kv-spill always] [--verify-rows auto|all] [--decode-breaks layer|lane]"
       " [--prefill-mode bounded|full] [--prefill-bound-ms MILLISECONDS]"
       " [--prefill-bound-scope buffer|command] [--contended-prefill-rows ROWS]"
       " [--max-concurrent-requests REQUESTS]");
@@ -248,6 +248,7 @@ bootstrapConfig(const engine::NativeArguments &arguments) {
   config.resources.sparseKvMemory = arguments.sparseKvMemory;
   config.resources.kvSpillAlways = arguments.kvSpillAlways;
   config.resources.verifyRows = arguments.verifyRows;
+  config.resources.decodeBreaks = arguments.decodeBreaks;
   config.resources.lanes = arguments.lanes;
   config.resources.int8Activations = arguments.int8Activations;
   config.resources.weights = arguments.weights;

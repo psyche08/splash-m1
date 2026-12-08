@@ -334,6 +334,12 @@ struct QwenTargetPrefillBuffers final {
   }
 };
 
+// Where a decode step's layers end their command buffers on Apple7/8, whose
+// prompt chunks end one after every layer to leave display work room
+// (--decode-breaks): after every layer as a prompt chunk's do (Layer), or
+// after each lane's share of the layers (Lane), none in a step of one lane.
+enum class DecodeBreaks : uint8_t { Layer, Lane };
+
 // What a decode step's layers read and write beside a prompt chunk's
 // buffers, a decode cycle's target forward being the prompt forward over the
 // step's rows (QwenTargetPrefillChunk::decode): the step's lanes and rows
@@ -354,6 +360,7 @@ struct QwenTargetDecodeBuffers final {
   metal::MetalBuffer capturedTargetHidden;
   metal::MetalBuffer finalHidden;
   metal::MetalBuffer logits;
+  DecodeBreaks breaks = DecodeBreaks::Layer;
 };
 
 // A chunk of a prefill command: `rows` rows of its lanes' sequences, packed
@@ -723,7 +730,8 @@ protected:
         layers.addPrefillExperts(steps[at], index);
       }
       // Leave space for display work between long prefill layers on Apple7/8.
-      if (operators_.calibration().simdgroupMma && index + 1 < range.end) steps.front().graph.split();
+      if (operators_.calibration().simdgroupMma && index + 1 < range.end && breaksAfter(steps.front(), index))
+        steps.front().graph.split();
     }
     std::vector<metal::MetalBuffer> outputs;
     if (range.end != geometry_.layers) return outputs;
@@ -733,6 +741,18 @@ protected:
       outputs.push_back(layers.addPrefillEnd(step));
     }
     return outputs;
+  }
+  // Whether a step's command buffer ends after its layer `index` on
+  // Apple7/8: a prompt chunk's after every layer, and a decode step's as its
+  // DecodeBreaks say. Under Lane a step of n lanes ends one after every
+  // 1/n of its layers: a step of one lane runs whole (Qwen4-35B-A3B's, 32.5
+  // ms on an M1 Max, is shorter than one of its prefill layers' buffers, 41
+  // to 106 ms), and a step of more lanes, which runs longer, is cut into as
+  // many buffers as it has lanes.
+  [[nodiscard]] bool breaksAfter(const PrefillStep &step, uint32_t index) const noexcept {
+    if (!step.decode || step.decode->breaks == DecodeBreaks::Layer) return true;
+    const uint32_t lanes = std::max<uint32_t>(1, static_cast<uint32_t>(step.sequences.size()));
+    return (index + 1) % ((geometry_.layers + lanes - 1) / lanes) == 0;
   }
   // Throws unless the shared attention (ops::PagedAttention) compiles the
   // geometry's heads, KV layout, output gate and RoPE: the check of a target

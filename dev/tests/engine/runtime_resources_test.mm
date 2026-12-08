@@ -10,6 +10,7 @@
 #include "engine/RuntimeResources.hpp"
 #include "engine/Engine.hpp"
 #include "engine/MemoryPlan.hpp"
+#include "metal/BackendInstrumentation.hpp"
 #include "model/ModelSizing.hpp"
 #include "model/Qwen4Exp.hpp"
 #include "model/Runtime.hpp"
@@ -1273,6 +1274,111 @@ void testANarrowCausalDraftServes(const char *metallibPath) {
   });
   require(backend.pipelinesCreatedWhileServing() == 0,
           "the narrow causal draft created pipelines while serving: " + log);
+}
+
+// --decode-breaks: on Apple7/8 a decode cycle's target part ends a command
+// buffer after every layer under layer, as a prompt chunk's layers do, and
+// under lane after each lane's share of the layers, none in a step of one
+// lane; on other GPUs no layer ends one either way. The outputs are the
+// same. The loadable model's four target layers (the synthetic Qwen4 targets
+// are too narrow for a hyper-connection norm kernel, and every family's
+// layers break in QwenTarget::addPrefillLayers), two lanes each with its
+// prompt, then cycles of one lane and of two under --verify-rows all, once a
+// mode:
+// the same tokens a cycle, and its target part's buffers fewer by the breaks
+// lane leaves out (BackendInstrumentation::lastCommandBuffers).
+void testDecodeBreaksKeepTheOutputs(const char *metallibPath) {
+  struct Run final {
+    std::vector<std::vector<uint32_t>> outputs;
+    std::vector<uint64_t> buffers;
+    bool mma = false;
+    uint32_t layers = 0;
+  };
+  constexpr std::array<uint32_t, 4> widths{1, 1, 2, 2};
+  const auto run = [&](model::DecodeBreaks breaks) {
+    const test::TemporaryDirectory root(std::string("splash-decode-breaks-") +
+                                        (breaks == model::DecodeBreaks::Lane ? "lane" : "layer"));
+    RuntimeResourcesConfig config = loadableConfig(metallibPath, root.path(), "decode-breaks-test");
+    config.lanes = 2;
+    config.verifyRows = model::VerifyRows::All;
+    config.decodeBreaks = breaks;
+    Run result;
+    result.layers = std::get<model::Qwen3_8Layout>(config.model.target).layers;
+    std::unique_ptr<RuntimeResources> resources;
+    const std::string started = test::capturedStderr([&] { resources = RuntimeResources::create(config, 0); });
+    require((started.find("(--decode-breaks lane)") != std::string::npos) == (breaks == model::DecodeBreaks::Lane),
+            "the start did not say whether decode steps break after every layer");
+    metal::MetalBackend &backend = resources->backend();
+    result.mma = ops::ExecutionPlans(backend.capabilities(), config.int8Activations.value_or(config.model.activations()))
+                     .calibration()
+                     .simdgroupMma;
+    const EngineMemoryBreakdown &budget = resources->memoryPlan().breakdown();
+    std::unique_ptr<model::RuntimeModel> runtime;
+    require(static_cast<bool>(resources->memoryGovernor().allocationAdmission()(
+                budget.sharedPrefillBytes + budget.sharedDecodeBytes,
+                [&] { runtime = model::createRuntime(resources->modelContext()); })),
+            "the decode breaks runtime's arenas were refused");
+    const KvPool::RunwayHold runway(resources->kvPool());
+    static_cast<void>(runtime->warmupPrefill(model::ExecutionLimits::prefillTokenBudget));
+    for (const uint32_t rows : runtime->prefillRowClasses()) static_cast<void>(runtime->warmupPrefill(rows));
+    for (uint32_t width = 1; width <= config.lanes; ++width) static_cast<void>(runtime->warmupDecodeBatch(width));
+    static_cast<void>(test::capturedStderr([&] { static_cast<void>(runtime->warmupCompositeStateRestore()); }));
+    backend.beginServing();
+    auto &executor = dynamic_cast<model::Runtime &>(*runtime);
+    const std::string log = test::capturedStderr([&] {
+      std::vector<ModelBatchItem> items;
+      for (uint32_t lane = 0; lane < config.lanes; ++lane) {
+        const uint64_t id = 600 + lane;
+        std::vector<uint32_t> prompt(9 + lane);
+        std::iota(prompt.begin(), prompt.end(), 11 + 20 * lane);
+        const std::vector<uint32_t> pages{2 * lane, 2 * lane + 1};
+        executor.beginColdRequest({.id = id, .prompt = prompt, .maxNewTokens = 64}, lane);
+        ModelBatchItem item{.requestId = id,
+                            .logicalPosition = 0,
+                            .tokenCount = static_cast<uint32_t>(prompt.size()),
+                            .pageTable = pages,
+                            .pageTableRevision = 1};
+        item.inputTokens = prompt;
+        const auto prefilled =
+            executor.prefill({.kind = WorkKind::Prefill, .items = {{id, static_cast<uint32_t>(prompt.size())}}},
+                             std::span<const ModelBatchItem>(&item, 1));
+        require(prefilled.size() == 1 && prefilled[0].failure.empty(), "a decode breaks lane's prompt failed");
+        items.push_back(
+            {.requestId = id, .logicalPosition = prompt.size(), .pageTable = pages, .pageTableRevision = 1});
+      }
+      for (const uint32_t width : widths) {
+        BatchPlan plan{.kind = WorkKind::Decode};
+        for (uint32_t lane = 0; lane < width; ++lane) plan.items.push_back({items[lane].requestId, 0});
+        const auto decoded = executor.decode(plan, std::span(items).first(width));
+        result.buffers.push_back(metal::BackendInstrumentation::lastCommandBuffers(backend));
+        require(decoded.size() == width, "a decode breaks cycle failed");
+        for (uint32_t lane = 0; lane < width; ++lane) {
+          require(decoded[lane].failure.empty() && !decoded[lane].outputTokens.empty(),
+                  "a decode breaks lane's cycle failed: " + decoded[lane].failure);
+          result.outputs.push_back(decoded[lane].outputTokens);
+          items[lane].logicalPosition += decoded[lane].outputTokens.size() - decoded[lane].outputTokensWithoutKv;
+        }
+      }
+      for (const ModelBatchItem &item : items) executor.end(item.requestId);
+    });
+    static_cast<void>(log);
+    return result;
+  };
+  const Run layer = run(model::DecodeBreaks::Layer);
+  const Run lane = run(model::DecodeBreaks::Lane);
+  require(layer.outputs == lane.outputs, "a decode step's tokens changed with its command buffer breaks");
+  for (size_t cycle = 0; cycle < widths.size(); ++cycle) {
+    const uint32_t width = widths[cycle], share = (layer.layers + width - 1) / width;
+    // The breaks lane keeps: after each share of the layers but the last.
+    const uint64_t kept = (layer.layers - 1) / share;
+    const uint64_t fewer = layer.mma ? layer.layers - 1 - kept : 0;
+    std::cout << "decode_breaks cycle=" << cycle << " lanes=" << width << " mma=" << layer.mma
+              << " target_buffers layer=" << layer.buffers[cycle] << " lane=" << lane.buffers[cycle] << '\n';
+    require(layer.buffers[cycle] == lane.buffers[cycle] + fewer,
+            "a decode step of " + std::to_string(width) + " lanes took " + std::to_string(layer.buffers[cycle]) +
+                " command buffers under layer and " + std::to_string(lane.buffers[cycle]) + " under lane, not " +
+                std::to_string(fewer) + " fewer");
+  }
 }
 
 // Where eight lanes leave less context than four would, the start says so
@@ -2545,6 +2651,7 @@ int main(int argc, char **argv) {
       testRuntimesOfOtherLanesWarm(argv[1]);
       testAPreparedWidthCreatesNothingWhileServing(argv[1]);
       testANarrowCausalDraftServes(argv[1]);
+      testDecodeBreaksKeepTheOutputs(argv[1]);
       testARelaunchKeepsTheLanesNote(argv[1]);
       testSpilledRuntimeBoundary(argv[1]);
       testThePlanCountsTheSpilledKvReadersTables(argv[1]);

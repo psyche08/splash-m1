@@ -178,6 +178,11 @@ OPTIONS = {
         {"auto": "auto", "all": "all"},
         ("", "budget", "every", "ALL"),
     ),
+    "--decode-breaks": values(
+        "--decode-breaks",
+        {"layer": "layer", "lane": "lane"},
+        ("", "none", "step", "LANE"),
+    ),
     "--ple-memory": values(
         "--ple-memory",
         {
