@@ -183,6 +183,11 @@ OPTIONS = {
         {"layer": "layer", "lane": "lane"},
         ("", "none", "step", "LANE"),
     ),
+    "--prefill-output-rows": values(
+        "--prefill-output-rows",
+        {"all": "all", "read": "read"},
+        ("", "last", "auto", "READ"),
+    ),
     "--ple-memory": values(
         "--ple-memory",
         {

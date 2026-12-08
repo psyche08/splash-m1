@@ -15,6 +15,7 @@
 #include "engine/NativeArguments.hpp"
 #include "engine/Types.hpp"
 #include "metal/BackendInstrumentation.hpp"
+#include "metal/abi/RowCopy.h"
 #include "model/ExpertStore.hpp"
 #include "model/KvBlockCache.hpp"
 #include "model/KvCopyRead.hpp"
@@ -1681,6 +1682,356 @@ void requireStatesCapturedInsideCommands(model::Runtime &executor, const metal::
   while (executor.releaseIdleBuffer(false)) {
   }
   std::cout << "states_captured_inside_commands=PASS\n";
+}
+
+// The read rows fixture's longest prompt: a chunk's command and a second of
+// its other rows, whose pages the oracle's KV pool holds for a target of
+// hyper-connected layers.
+constexpr uint32_t kReadRowsFixtureRows = 3763;
+constexpr uint32_t kReadRowsFixturePages = (kReadRowsFixtureRows + kv::kPageTokens - 1) / kv::kPageTokens;
+
+// --prefill-output-rows: a target of hyper-connected layers leaves under
+// read what it leaves under all, each case's prompts prefilled once a mode on
+// the same pages and lanes of one runtime
+// (RuntimeInstrumentation::setPrefillOutputRows). After every command the
+// K/V, GDN cell with the PLE history and pending keys, lengths, draft rings
+// and window of each of its lanes are the same bytes, and so are the states
+// captured inside a command and at its end; a lane whose rows end its prompt
+// has the same first token or score logits, and on Apple7/8 the same final
+// hidden row and logits bit for bit (elsewhere its expert tiles follow the
+// step's rows: the row's largest difference and the next token's KL are
+// printed and the KL bounded). A chunk's output keeps what an earlier command
+// left in the rows nothing computes, so each case first runs other prompts of
+// its shape, then read, then all: a row read leaves out would be the other
+// prompts', and those differ. Whether the last layer output its read rows
+// alone is read from the commands as encoded (`takes`: this runtime's
+// configuration does where a chunk can): under read its last layer's FFN mix
+// and the final mix cover a row a sequence, the final mix's rows are copied
+// to their rows of the output, and each row that moves takes a copy of its
+// streams and one of its injection weights; a command that falls back to
+// every row (as many rows as sequences; on Apple7/8 a chunk on 8-row expert
+// tiles; a configuration that takes none) encodes what all encodes. The
+// cases: a chunk; a prompt in two commands with states captured in both; four
+// lanes, two of them scored; a one-row sequence before and after another
+// lane's; two one-row sequences alone; a chunk of 8 rows; a chunk in passes.
+void requireReadRowsMatchEveryRow(model::Runtime &executor, metal::MetalBackend &backend,
+                                  const kv::PageStorage &pages, const model::QwenStateStorage &states,
+                                  std::span<const uint32_t> chat, uint32_t vocabulary, bool takes, bool mma,
+                                  model::PrefillOutputRows started, uint32_t laneCount, bool bitwiseExperts) {
+  constexpr uint32_t chunk = model::ExecutionLimits::prefillTokenBudget;
+  // The next token's KL where a read row's expert tiles are not the chunk's.
+  constexpr double kKlBound = 1e-3;
+  struct Part final {
+    uint32_t lane, begin, end;
+  };
+  struct Case final {
+    std::string name;
+    std::vector<uint32_t> tokens;            // each lane's prompt
+    std::vector<std::vector<Part>> commands; // by lane
+    std::vector<uint32_t> capturedAt = {};   // the first lane's states
+    uint32_t passes = 1;                     // of its last command
+    std::vector<bool> scoring = {};
+  };
+  struct Dispatch final {
+    std::string name;
+    uint64_t x, y;
+    RowCopyParams copy{};
+    bool operator==(const Dispatch &other) const { return name == other.name && x == other.x && y == other.y; }
+  };
+  struct LaneLeft final {
+    std::vector<std::vector<uint8_t>> kv;
+    model::QwenLogicalLengths lengths;
+    std::vector<uint8_t> cell;
+    std::vector<std::vector<uint16_t>> rings;
+    std::vector<uint8_t> window;
+    bool ended = false;
+    std::vector<float> scores;
+    std::optional<uint32_t> firstToken;
+    std::vector<float> logits;
+    std::vector<uint16_t> promptRow;
+  };
+  struct CommandLeft final {
+    std::vector<Dispatch> dispatches;
+    std::vector<LaneLeft> lanes;
+  };
+  struct RunLeft final {
+    std::vector<CommandLeft> commands;
+    std::vector<StateBytes> captured;
+  };
+  const uint32_t width = states.layout().draft.contextWidth;
+  const uint32_t passes = std::min(3u, executor.commandLimits().maximumPasses);
+  std::vector<Case> cases{
+      {"a chunk", {chunk}, {{{0, 0, chunk}}}},
+      {"a prompt in two commands",
+       {kReadRowsFixtureRows},
+       {{{0, 0, chunk}}, {{0, chunk, kReadRowsFixtureRows}}},
+       {chunk / 2, chunk, chunk + chunk / 2, kReadRowsFixtureRows / kv::kPageTokens * kv::kPageTokens}},
+      {"four lanes", {130, 257, 96, 513}, {{{0, 0, 130}, {1, 0, 257}, {2, 0, 96}, {3, 0, 513}}}, {}, 1,
+       {false, true, false, true}},
+      {"a one-row sequence first", {97, 200}, {{{0, 0, 96}}, {{0, 96, 97}, {1, 0, 200}}}},
+      {"a one-row sequence last", {200, 97}, {{{1, 0, 96}}, {{0, 0, 200}, {1, 96, 97}}}},
+      {"one-row sequences alone", {97, 97}, {{{0, 0, 96}, {1, 0, 96}}, {{0, 96, 97}, {1, 96, 97}}}},
+      {"a chunk of 8 rows", {8}, {{{0, 0, 8}}}},
+  };
+  if (laneCount == 8) {
+    Case full{"eight lanes", {}, {{}}, {}, 1};
+    for (uint32_t lane = 0; lane < laneCount; ++lane) {
+      full.tokens.push_back(65 + 7 * lane);
+      full.commands.front().push_back({lane, 0, full.tokens.back()});
+      full.scoring.push_back(lane % 2 != 0);
+    }
+    cases.push_back(std::move(full));
+  }
+  if (passes > 1) cases.push_back({"a chunk in passes", {chunk}, {{{0, 0, chunk}}}, {}, passes});
+  uint64_t nextId = 7000;
+  uint32_t readCommands = 0, wholeCommands = 0;
+  double worstDifference = 0.0, worstKl = 0.0;
+  for (const Case &c : cases) {
+    const uint32_t lanes = static_cast<uint32_t>(c.tokens.size());
+    std::vector<std::vector<uint32_t>> lanePages;
+    for (uint32_t lane = 0, next = 0; lane < lanes; ++lane) {
+      const uint32_t count = (c.tokens[lane] + kv::kPageTokens - 1) / kv::kPageTokens;
+      lanePages.push_back(pageRange(next, count));
+      next += count;
+      require(pages.pageCount() >= next, "the KV pool cannot hold the read rows fixture");
+    }
+    const auto scores = [&](uint32_t lane) { return lane < c.scoring.size() && c.scoring[lane]; };
+    // One run of the case's commands under `mode`, its prompts the chat
+    // from `shift` on: what each command left. A run given the run to
+    // compare with checks its K/V against that one's in place and keeps none.
+    const auto run = [&](model::PrefillOutputRows mode, uint32_t shift, const RunLeft *reference) {
+      model::RuntimeInstrumentation::setPrefillOutputRows(executor, mode);
+      const uint64_t firstId = nextId;
+      nextId += 10;
+      std::vector<std::vector<uint32_t>> prompts(lanes);
+      for (uint32_t lane = 0; lane < lanes; ++lane) {
+        // A restore probe needs a prompt past the last captured state.
+        prompts[lane].resize(c.tokens[lane] + kv::kPageTokens);
+        for (uint32_t index = 0; index < prompts[lane].size(); ++index)
+          prompts[lane][index] = chat[(index + shift + 131 * lane) % chat.size()];
+        EngineRequest request = makeRequest(
+            firstId + lane, {prompts[lane].begin(), prompts[lane].begin() + c.tokens[lane]}, scores(lane) ? 0 : 1);
+        for (uint32_t option = 0; scores(lane) && option < model::ExecutionLimits::maximumScoreOptions; ++option)
+          request.scoreTokens.push_back(1000 + 37 * option);
+        beginCold(executor, request, lane);
+        executor.setDraftContextPlan(firstId + lane, planDraftContext(0, c.tokens[lane],
+                                                                      lane ? std::span<const uint32_t>{} : c.capturedAt));
+      }
+      RunLeft left;
+      std::vector<std::shared_ptr<const CompositeState>> capturedStates;
+      for (size_t index = 0; index < c.commands.size(); ++index) {
+        const std::vector<Part> &parts = c.commands[index];
+        BatchPlan plan{.kind = WorkKind::Prefill, .decodeStage = DecodeStage::Regular};
+        if (index + 1 == c.commands.size()) plan.passes = c.passes;
+        std::vector<ModelBatchItem> items;
+        for (const Part &part : parts) {
+          const uint64_t id = firstId + part.lane;
+          plan.items.push_back({id, part.end - part.begin});
+          ModelBatchItem item = withRevision({id, part.begin, part.end - part.begin, lanePages[part.lane]});
+          item.inputTokens = std::span<const uint32_t>(prompts[part.lane]).subspan(part.begin, part.end - part.begin);
+          for (const uint32_t boundary : c.capturedAt) {
+            if (part.lane || boundary <= part.begin || boundary > part.end) continue;
+            metal::AllocationFailure refusal;
+            std::shared_ptr<StateReservation> reservation = executor.reserveState(id, boundary, refusal);
+            require(reservation != nullptr, "the buffers of a state to capture were refused");
+            item.stateCaptures.push_back({boundary, std::move(reservation)});
+          }
+          items.push_back(std::move(item));
+        }
+        BackendInstrumentation::captureCommands(backend, true);
+        std::vector<ModelStepResult> results;
+        for (; plan.pass < plan.passes; plan = followingPass(plan, executor.commandLimits().layers))
+          results = executor.submit(plan, items, {})->wait();
+        const std::vector<metal::CapturedCommand> commands = BackendInstrumentation::takeCapturedCommands(backend);
+        BackendInstrumentation::captureCommands(backend, false);
+        require(results.size() == parts.size() &&
+                    std::ranges::all_of(results, [](const ModelStepResult &result) { return result.failure.empty(); }),
+                "a read rows fixture's prefill failed");
+        CommandLeft &command = left.commands.emplace_back();
+        for (const metal::CapturedCommand &captured : commands)
+          for (const metal::ComputeDispatch &dispatch : captured.dispatches) {
+            Dispatch &kept = command.dispatches.emplace_back(
+                Dispatch{dispatch.pipelineName, dispatch.threadgroups.x, dispatch.threadgroups.y});
+            if (kept.name == "copy_rows_bf16") {
+              require(dispatch.bytes.size() == 1 && dispatch.bytes[0].sizeBytes == sizeof kept.copy,
+                      "a row copy binds other parameters than its own");
+              std::memcpy(&kept.copy, dispatch.bytes[0].data, sizeof kept.copy);
+            }
+          }
+        uint32_t rowEnd = 0;
+        for (uint32_t batchLane = 0; batchLane < parts.size(); ++batchLane) {
+          const Part &part = parts[batchLane];
+          const ModelStepResult &result = results[batchLane];
+          require(result.consumedPromptTokens == part.end - part.begin, "a read rows fixture's prefill mismatch");
+          capturedStates.insert(capturedStates.end(), result.capturedStates.begin(), result.capturedStates.end());
+          LaneLeft &lane = command.lanes.emplace_back();
+          lane.lengths = states.metadata(part.lane).lengths;
+          require(lane.lengths.targetTokens == part.end, "a read rows fixture's lane holds other rows than its parts'");
+          lane.cell = bytesOf(states.current(part.lane).stateBase);
+          lane.rings = committedState(executor, states, part.lane).rings;
+          lane.window = windowRows(bytesOf(states.window(part.lane)), width, lane.lengths.targetTokens);
+          // The pages of the lane's rows so far.
+          const uint32_t held = (part.end + kv::kPageTokens - 1) / kv::kPageTokens;
+          size_t tensorIndex = 0;
+          for (uint32_t page = 0; page < held; ++page)
+            for (const auto &tensor : pages.spans(lanePages[part.lane][page])) {
+              const auto *data = reinterpret_cast<const uint8_t *>(tensor.data());
+              if (!reference) {
+                if (!shift) lane.kv.emplace_back(data, data + tensor.size());
+                continue;
+              }
+              const std::vector<std::vector<uint8_t>> &expected = reference->commands[index].lanes[batchLane].kv;
+              require(tensorIndex < expected.size() && expected[tensorIndex].size() == tensor.size() &&
+                          std::memcmp(expected[tensorIndex].data(), data, tensor.size()) == 0,
+                      "read rows, " + c.name + ": a lane's K/V differs between the output rows");
+              ++tensorIndex;
+            }
+          rowEnd += part.end - part.begin;
+          const auto row = model::RuntimeInstrumentation::qwen4PrefillRow(executor, 0, rowEnd - 1);
+          lane.promptRow.assign(row.begin(), row.end());
+          lane.ended = part.end == c.tokens[part.lane];
+          if (!lane.ended) continue;
+          lane.scores = result.scoreLogits;
+          lane.firstToken = result.firstToken;
+          if (!scores(part.lane)) {
+            const std::span<const float> logits = model::RuntimeInstrumentation::lastLogits(executor, batchLane);
+            require(logits.size() >= vocabulary, "the last row's logits are narrower than the vocabulary");
+            lane.logits.assign(logits.begin(), logits.begin() + vocabulary);
+          }
+        }
+      }
+      for (uint32_t lane = 0; lane < lanes; ++lane) executor.end(firstId + lane);
+      require(capturedStates.size() == c.capturedAt.size(), "a read rows fixture did not capture every state");
+      for (size_t index = 0; index < capturedStates.size(); ++index) {
+        StateBytes state = restoredBytes(executor, states, firstId + 9, 3, prompts[0], c.capturedAt[index],
+                                         capturedStates[index]);
+        state.window = windowRows(state.window, width, c.capturedAt[index]);
+        left.captured.push_back(std::move(state));
+      }
+      return left;
+    };
+    const RunLeft others = run(model::PrefillOutputRows::All, 977, nullptr);
+    const RunLeft read = run(model::PrefillOutputRows::Read, 0, nullptr);
+    const RunLeft all = run(model::PrefillOutputRows::All, 0, &read);
+    for (size_t index = 0; index < c.commands.size(); ++index) {
+      const std::vector<Part> &parts = c.commands[index];
+      const std::string which = "read rows, " + c.name + ", command " + std::to_string(index);
+      const CommandLeft &r = read.commands[index], &a = all.commands[index];
+      uint32_t rows = 0;
+      std::vector<uint32_t> readRows;
+      for (const Part &part : parts) {
+        rows += part.end - part.begin;
+        readRows.push_back(rows - 1);
+      }
+      const uint32_t sequences = static_cast<uint32_t>(parts.size());
+      // Every case's chunks are clear of the rows where 8-row expert tiles end.
+      const bool expected = takes && sequences != rows && !(mma && rows <= 8);
+      const auto mixes = [](const CommandLeft &command) {
+        std::vector<const Dispatch *> found;
+        for (const Dispatch &dispatch : command.dispatches)
+          if (dispatch.name == "hyper_connection_mix") found.push_back(&dispatch);
+        return found;
+      };
+      const auto copies = [](const CommandLeft &command) {
+        return std::ranges::count_if(command.dispatches,
+                                     [](const Dispatch &dispatch) { return dispatch.name == "copy_rows_bf16"; });
+      };
+      if (!expected) {
+        require(r.dispatches == a.dispatches,
+                which + ": a command that outputs every row encoded other dispatches under read");
+        ++wholeCommands;
+      } else {
+        const std::vector<const Dispatch *> readMixes = mixes(r), allMixes = mixes(a);
+        require(!allMixes.empty() && allMixes.back()->x == rows && readMixes.size() == allMixes.size(),
+                which + ": all's final mix does not cover its chunk's rows");
+        // The last layer's FFN mix and the final mix, a row a sequence.
+        uint64_t readMixed = 0, allMixed = 0;
+        for (const Dispatch *mix : readMixes) readMixed += mix->x;
+        for (const Dispatch *mix : allMixes) allMixed += mix->x;
+        require(readMixes.back()->x == sequences && allMixed - readMixed == 2 * uint64_t{rows - sequences},
+                which + ": read's last layer did not mix its read rows alone");
+        const size_t last = static_cast<size_t>(readMixes.back() - r.dispatches.data());
+        const uint32_t hidden = static_cast<uint32_t>(r.lanes.front().promptRow.size());
+        uint32_t moved = 0;
+        for (uint32_t row = 0; row < sequences; ++row) {
+          require(last + 1 + row < r.dispatches.size() && r.dispatches[last + 1 + row].name == "copy_rows_bf16",
+                  which + ": read's final mix is not followed by a copy a read row");
+          const RowCopyParams &copy = r.dispatches[last + 1 + row].copy;
+          require(copy.rows == 1 && copy.width == hidden && copy.source_row == row && copy.source_column == 0 &&
+                      copy.destination_row == readRows[row] && copy.destination_column == 0,
+                  which + ": read row " + std::to_string(row) + " is not copied to row " +
+                      std::to_string(readRows[row]) + " of the output");
+          moved += readRows[row] != row;
+        }
+        require(copies(r) - copies(a) == sequences + 2 * moved,
+                which + ": read did not move its read rows' streams and injection weights");
+        ++readCommands;
+      }
+      for (uint32_t batchLane = 0; batchLane < parts.size(); ++batchLane) {
+        const LaneLeft &left = r.lanes[batchLane], &right = a.lanes[batchLane];
+        const std::string lane = which + ", lane " + std::to_string(parts[batchLane].lane);
+        require(left.lengths == right.lengths && left.cell == right.cell,
+                lane + ": its GDN cell, PLE history, pending keys or lengths differ between the output rows");
+        require(left.rings == right.rings && left.window == right.window,
+                lane + ": its draft rings or window differ between the output rows");
+        require(left.promptRow.size() == right.promptRow.size() && !right.promptRow.empty() &&
+                    others.commands[index].lanes[batchLane].promptRow != right.promptRow,
+                lane + ": the prompts before it left its final hidden row, so a row read left out would pass");
+        double difference = 0.0;
+        for (size_t value = 0; value < right.promptRow.size(); ++value)
+          difference = std::max(difference, std::abs(double{test::bf16ToFloat(left.promptRow[value])} -
+                                                     double{test::bf16ToFloat(right.promptRow[value])}));
+        // KL(all || read) of the next token.
+        double kl = 0.0;
+        if (left.ended) {
+          const auto &readLogits = left.logits.empty() ? left.scores : left.logits;
+          const auto &allLogits = right.logits.empty() ? right.scores : right.logits;
+          require(!readLogits.empty() && readLogits.size() == allLogits.size(),
+                  lane + ": the output rows returned different numbers of logits");
+          const auto logSum = [](const std::vector<float> &logits) {
+            const double most = *std::ranges::max_element(logits);
+            double sum = 0.0;
+            for (const float logit : logits) sum += std::exp(double{logit} - most);
+            return most + std::log(sum);
+          };
+          const double readSum = logSum(readLogits), allSum = logSum(allLogits);
+          for (size_t token = 0; token < readLogits.size(); ++token) {
+            const double p = double{allLogits[token]} - allSum, q = double{readLogits[token]} - readSum;
+            if (std::isfinite(p)) kl += std::exp(p) * (p - q);
+          }
+        }
+        const bool bitwise = left.promptRow == right.promptRow && left.logits == right.logits &&
+                             left.scores == right.scores;
+        std::cout << "read_rows case=\"" << c.name << "\" command=" << index << " lane=" << parts[batchLane].lane
+                  << " rows=" << rows << " sequences=" << sequences << " read=" << expected
+                  << " hidden_max_abs=" << difference << " kl=" << kl << " bitwise=" << bitwise << '\n';
+        worstDifference = std::max(worstDifference, difference);
+        worstKl = std::max(worstKl, kl);
+        if (!left.ended)
+          require(left.logits.empty() && left.scores.empty(), lane + ": intermediate command returned logits");
+        if ((mma && bitwiseExperts) || !expected) {
+          require(bitwise, lane + ": its final hidden row, logits or scores differ between the output rows");
+          require(left.firstToken == right.firstToken, lane + ": its first token differs between the output rows");
+        } else {
+          require(std::isfinite(kl) && kl <= kKlBound,
+                  lane + ": its next token's KL between the output rows is " + std::to_string(kl));
+        }
+      }
+    }
+    require(read.captured.size() == all.captured.size(), "read rows: the modes captured other states");
+    for (size_t index = 0; index < read.captured.size(); ++index)
+      require(read.captured[index].cell == all.captured[index].cell &&
+                  read.captured[index].window == all.captured[index].window,
+              "read rows, " + c.name + ": the state captured at " + std::to_string(c.capturedAt[index]) +
+                  " differs between the output rows");
+  }
+  model::RuntimeInstrumentation::setPrefillOutputRows(executor, started);
+  while (executor.releaseIdleBuffer(false)) {
+  }
+  require(readCommands > 0 || !takes, "no command output its read rows alone");
+  std::cout << "read_rows_match_every_row=PASS takes=" << takes << " read_commands=" << readCommands
+            << " whole_commands=" << wholeCommands << " hidden_max_abs=" << worstDifference << " kl=" << worstKl
+            << '\n';
 }
 
 // The rows of the prefill group and prefill passes fixtures: two chunks and
@@ -7301,6 +7652,8 @@ void warmupEos(model::RuntimeContext context, model::LoadedModel &model) {
 
 int main(int argc, char **argv) {
   try {
+    bool readRowsOnly = false;
+    model::PrefillOutputRows prefillRows = model::PrefillOutputRows::All;
     bool imagesOnly = false, warmupEosOnly = false, prefillGroupsOnly = false, spillOnly = false, siblingsOnly = false;
     SpillOptions spill;
     kv::Format format = kv::Format::Int8;
@@ -7338,14 +7691,19 @@ int main(int argc, char **argv) {
     model::ModelLoadOptions loadOptions;
     if (argc < 3)
       fail("usage: model-runtime-oracle METALLIB MODEL_ROOT [--kv-format int8|bf16] [--state-format fp32|bf16] "
-           "[--cached-states int8|exact] "
+           "[--cached-states int8|exact] [--prefill-output-rows all|read] "
            "[--ane-ffn-share SHARE] [--ane-ffn-fault EVALUATION] [--weights original|auto] [--ple-memory SIZE] "
            "[--expert-memory SIZE] [--max-context TOKENS] [--lanes N] [--spill-tokens N] [--spill-window PAGES] "
            "[--spill-buffers 1|2] [--images-only | --warmup-eos-only | --prefill-groups-only | --spill-only | "
-           "--siblings-only]");
+           "--siblings-only | --read-rows-only]");
     for (int i = 3; i < argc; ++i) {
       const std::string_view option(argv[i]);
-      if (option == "--images-only") imagesOnly = true;
+      if (option == "--read-rows-only") readRowsOnly = true;
+      else if (option == "--prefill-output-rows" && i + 1 < argc) {
+        const std::string_view value(argv[++i]);
+        if (value != "all" && value != "read") fail("invalid prefill output rows");
+        prefillRows = value == "read" ? model::PrefillOutputRows::Read : model::PrefillOutputRows::All;
+      } else if (option == "--images-only") imagesOnly = true;
       else if (option == "--warmup-eos-only") warmupEosOnly = true;
       else if (option == "--prefill-groups-only") prefillGroupsOnly = true;
       else if (option == "--spill-only") spillOnly = true;
@@ -7490,7 +7848,7 @@ int main(int argc, char **argv) {
     // a pool and a runtime of its own that the context the oracle asks the
     // split to leave does not count.
     if (model.descriptor.capabilities.sparseKv &&
-        (spillOnly || !(imagesOnly || warmupEosOnly || prefillGroupsOnly || siblingsOnly)))
+        (spillOnly || !(imagesOnly || warmupEosOnly || prefillGroupsOnly || siblingsOnly || readRowsOnly)))
       requireSpilledKvMatchesResident(backend, model, modelRoot, operators, governed, governor, format, stateFormat,
                                       spill);
     if (spillOnly) {
@@ -7506,7 +7864,9 @@ int main(int argc, char **argv) {
     // block index the decoded index fixture's, in whole extents of the size
     // the memory plan would pick for it.
     const kv::Layout kvLayout = model.targetKvLayout(format);
+    const auto *qwen4 = std::get_if<model::Qwen4ExpLayout>(&descriptor.target);
     const uint32_t budgetPages = std::max({64 + 16 * lanes, kvLayout.minimumExtentPages(),
+                                           qwen4 ? kReadRowsFixturePages : 0U,
                                            model.expertStore() ? kGroupFixtureRows / kv::kPageTokens : 0U,
                                            kvLayout.indexDimension ? kDecodedIndexPages : 0U});
     // A windowed target's blocks take their window units' pages past those.
@@ -7628,6 +7988,7 @@ int main(int argc, char **argv) {
         std::make_shared<model::SlotFile>(stateSlotBytes, std::make_shared<model::DiskBudget>(2 * stateSlotBytes)));
     model::RuntimeContext context{backend, model, pages, states, operators, aneFfn.get()};
     context.lanes = lanes;
+    context.prefillOutputRows = prefillRows;
     // The checks compare runs of one schedule bit for bit, which a draft's
     // block a lane (--verify-rows all) keeps comparable on a MoE target: the
     // rows --verify-rows auto chooses follow the costs the start measured and
@@ -7707,6 +8068,28 @@ int main(int argc, char **argv) {
       std::cout << "PASS model-runtime-oracle scope=siblings-only model=" << model.name()
                 << " (a branched lane's path computes what it computes whatever its tree's other rows hold, every "
                    "expert tile on the staged tile)\n";
+      return 0;
+    }
+    const auto checkReadRows = [&] {
+      require(qwen4, "--read-rows-only needs a Qwen4 target");
+      const auto &weights = std::get<model::Qwen4ExpWeights>(model.target);
+      const auto &ffn = weights.layers.back().ffn;
+      const auto captureIds = descriptor.draft.targetLayerIds();
+      const bool takes = !qwen4->looped() && qwen4->isFullAttentionLayer(qwen4->layers - 1) &&
+                         std::ranges::find(captureIds, qwen4->layers - 1) == captureIds.end() &&
+                         !ffn.stream && !aneFfn && !kvLayout.windowTokens;
+      // Q2_0 routes can move to the column tile even on the chunk's configuration.
+      const auto usesQ20 = [](const ops::BlockExpertProjection &p) {
+        return p.routed.formatId == GGUF_FMT_Q20 || p.shared.formatId == GGUF_FMT_Q20;
+      };
+      const bool bitwiseExperts = !usesQ20(ffn.gate) && !usesQ20(ffn.up) && !usesQ20(ffn.down);
+      requireReadRowsMatchEveryRow(executor, backend, pages, states, targetTokens->samplingSeed,
+                                   descriptor.capabilities.vocabularySize, takes,
+                                   operators.calibration().simdgroupMma, prefillRows, lanes, bitwiseExperts);
+    };
+    if (readRowsOnly) {
+      checkReadRows();
+      std::cout << "PASS model-runtime-oracle scope=read-rows-only model=" << model.name() << '\n';
       return 0;
     }
     // The engine refuses image requests to a model without vision before they
@@ -7864,6 +8247,7 @@ int main(int argc, char **argv) {
     requireCyclesVerifyTheirOutputLeft(executor);
     requireConstrainedFirstTokensKeepTheirLanes(executor);
     requireThinkingEndVerifiesItsTokens(executor, model);
+    if (qwen4) checkReadRows();
     requireStatesCapturedInsideCommands(executor, backend, pages, states, aneFfn.get(), samplingSeedTokens);
     requireCapturesOutliveTheirItems(executor, states, samplingSeedTokens);
     requireDecodeCaptureMatchesTheLane(executor, states, samplingSeedTokens);

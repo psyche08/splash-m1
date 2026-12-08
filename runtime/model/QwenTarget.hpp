@@ -340,6 +340,16 @@ struct QwenTargetPrefillBuffers final {
 // after each lane's share of the layers (Lane), none in a step of one lane.
 enum class DecodeBreaks : uint8_t { Layer, Lane };
 
+// The rows a prompt chunk's last layer outputs on a target of hyper-connected
+// layers (--prefill-output-rows), of which the runtime reads each sequence's
+// last row alone (QwenTarget::addPrefill): every row (All), or those rows
+// alone where the target can (Read; Qwen4ExpTarget::planReadRows names where
+// it cannot and outputs every row). The K/V, the states and the draft's rows
+// a chunk leaves are the same bits either way. A target of the Qwen3.5
+// architecture outputs the read rows alone whatever this says
+// (QwenTarget::planOutputRows).
+enum class PrefillOutputRows : uint8_t { All, Read };
+
 // What a decode step's layers read and write beside a prompt chunk's
 // buffers, a decode cycle's target forward being the prompt forward over the
 // step's rows (QwenTargetPrefillChunk::decode): the step's lanes and rows
@@ -374,6 +384,7 @@ struct QwenTargetPrefillChunk final {
   std::span<const QwenTargetPrefillSequence> sequences;
   uint32_t rows = 0;
   const QwenTargetDecodeBuffers *decode = nullptr;
+  PrefillOutputRows outputRows = PrefillOutputRows::All;
 };
 
 // The layers [first, end) of a prefill command one of its passes runs
@@ -650,6 +661,9 @@ protected:
     // not every row (planOutputRows): its state writes run on every row, its
     // output work on these alone, read row i as row i.
     std::vector<uint32_t> readRows{};
+    // Whether the chunk asks a hyper-connected target's last layer for its
+    // read rows alone (QwenTargetPrefillChunk::outputRows).
+    bool readRowsAlone = false;
     // A decode step's own buffers; none for a prompt chunk.
     const QwenTargetDecodeBuffers *decode = nullptr;
     [[nodiscard]] uint32_t outputRows() const noexcept {
@@ -786,7 +800,11 @@ protected:
   // the layer's sinks where its geometry adds them, and, when given, only the
   // blocks of their lists (`blocks`, one per sequence), through the step's
   // reads of spilled K/V. The normalized rows are as `normalized` describes,
-  // the input projection's plan's (a table its producer wrote, or plain).
+  // the input projection's plan's (a table its producer wrote, or plain). An
+  // attention of a step whose layer outputs its read rows alone
+  // (PrefillStep::readRows) stores every row's K/V and writes read row i as
+  // row i of `output.rows`, added to its row of the residual where one is
+  // given.
   void addPrefillMixer(PrefillStep &step, const QwenGdnWeights &mixer, ops::PreparedInput normalized,
                        BlockOutput output) const;
   void addPrefillMixer(PrefillStep &step, const QwenAttentionWeights &mixer, ops::PreparedInput normalized,
@@ -837,7 +855,8 @@ protected:
   // Before prefill layer `index`: the target's last layer, an attention
   // layer the draft does not read, outputs each sequence's last row alone,
   // all the runtime reads of it (addPrefill), its MoE on a plan of those rows
-  // (step.readRows).
+  // (step.readRows). A hyper-connected target's layers ask for it where
+  // their chunk does (Qwen4ExpTarget::planReadRows).
   void planOutputRows(PrefillStep &step, uint32_t index) const;
   // Copies a step's read rows of its output work, rows 0.. of `compact`, to
   // their rows of `output`; nothing when it outputs every row.

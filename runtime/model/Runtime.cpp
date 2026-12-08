@@ -617,6 +617,10 @@ struct Runtime::Impl {
   KvHistoryStream *historyStream;
   // Where a decode step's layers end their command buffers (--decode-breaks).
   DecodeBreaks decodeBreaks;
+  // The rows a prompt chunk's last layer outputs on a hyper-connected target
+  // (--prefill-output-rows), which every prefill graph reads as it is
+  // encoded.
+  PrefillOutputRows prefillOutputRows;
   // The resident requests the history's staging was reserved for
   // (reserveSpilledReads) since it was last given back, whose prefill
   // commands stream into it. A command in passes reserves it once, before
@@ -790,7 +794,8 @@ struct Runtime::Impl {
         draftModel(value.model.draft, value.backend, operators, targetModel->vocabularyProjection(),
                    geometry.target.draftVocabulary, geometry.target.logitFinish(), geometry.target.stopTokens),
         aneFfn(value.aneFfn), blockCache(value.blockCache), historyStream(value.historyStream),
-        decodeBreaks(value.decodeBreaks), limits(splash::model::commandLimits(geometry, aneFfn ? aneFfn->minimumRows() : 0)) {
+        decodeBreaks(value.decodeBreaks), prefillOutputRows(value.prefillOutputRows),
+        limits(splash::model::commandLimits(geometry, aneFfn ? aneFfn->minimumRows() : 0)) {
     if (states.layout() != model.stateLayout(states.layout().target.format, states.layout().target.cachedCodes) ||
         kvPages.layout() != model.targetKvLayout(kvPages.layout().format) || !blockCache != !historyStream) {
       throw std::invalid_argument(
@@ -2160,7 +2165,8 @@ struct Runtime::Impl {
                                              .recurrentOut = out.recurrentLayers,
                                              .auxiliaryIn = in.auxiliary,
                                              .auxiliaryOut = out.auxiliary};
-    const QwenTargetPrefillChunk chunk{prefillBuffers(*prefillArena, 0), std::span(&sequence, 1), rows, nullptr};
+    const QwenTargetPrefillChunk chunk{prefillBuffers(*prefillArena, 0), std::span(&sequence, 1), rows, nullptr,
+                                       prefillOutputRows};
     CommandGraph graph;
     SpilledKvReads reads;
     static_cast<void>(targetModel->addPrefill(graph, std::span(&chunk, 1), kvPages, reads,
@@ -2466,6 +2472,7 @@ struct Runtime::Impl {
       QwenTargetPrefillChunk &model = modelChunks.emplace_back();
       model.buffers = prefillBuffers(*prefillArena, c);
       model.rows = chunk.rows;
+      model.outputRows = prefillOutputRows;
       if (begins) {
         addRopeTables(graph, p(PrefillTensor::TargetPositions), chunk.rows, p(PrefillTensor::DraftPositions),
                       chunk.capturedRows, model.buffers.ropeCos, model.buffers.ropeSin,
@@ -5159,6 +5166,18 @@ std::span<const float> RuntimeInstrumentation::lastLogits(const Runtime &runtime
   return {contents<float>(impl.decodeArena->all(DecodeTensor::Logits), "logits") +
               rows.first * vocabulary,
           rows.rows * vocabulary};
+}
+
+std::span<const uint16_t> RuntimeInstrumentation::qwen4PrefillRow(const Runtime &runtime, uint32_t chunk, uint32_t row) {
+  const Runtime::Impl &impl = *runtime.impl_;
+  const uint32_t width = impl.geometry.target.hiddenSize;
+  const MetalBuffer buffer = impl.prefillArena->target().get(TargetTensor::Hidden1, chunk);
+  const MetalBuffer selected = impl.prefillU16(buffer, row, 1, width);
+  return {contents<uint16_t>(selected, "Qwen4 final prefill row"), width};
+}
+
+void RuntimeInstrumentation::setPrefillOutputRows(Runtime &runtime, PrefillOutputRows rows) {
+  runtime.impl_->prefillOutputRows = rows;
 }
 
 std::span<const uint16_t> RuntimeInstrumentation::lastCapturedRows(const Runtime &runtime, uint32_t chunk) {

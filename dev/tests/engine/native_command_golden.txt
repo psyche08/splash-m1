@@ -36,6 +36,8 @@ verify_rows_all | --verify-rows all | auto auto --verify-rows all
 verify_rows_auto | --verify-rows auto | auto auto
 decode_breaks_lane | --decode-breaks lane | auto auto --decode-breaks lane
 decode_breaks_layer | --decode-breaks layer | auto auto
+prefill_output_rows_read | --prefill-output-rows read | auto auto --prefill-output-rows read
+prefill_output_rows_all | --prefill-output-rows all | auto auto
 max_concurrent_requests | --max-concurrent-requests 8 | auto auto --max-concurrent-requests 8
 max_concurrent_requests_default | --max-concurrent-requests 4 | auto auto
 kv_format_default | --kv-format int8 | auto auto

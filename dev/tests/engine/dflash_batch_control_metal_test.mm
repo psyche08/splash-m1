@@ -161,7 +161,11 @@ void runWidth(MetalBackend &backend, uint32_t width,
 // (width 5120) over a chunk's placeholder rows from row 2. Every value
 // outside the destination region keeps its poison, and regions past a row are
 // refused. Each buffer holds its region at its extent, the end of its last
-// row's values, and is refused one value short.
+// row's values, and is refused one value short. A gather within one buffer,
+// each of rows 5, 9 and 15 of 16 to rows 0, 1 and 2 in that order, a copy a
+// row, as a prompt chunk's read rows' fp32 streams go to its first rows
+// (width 16384, two words a value): each row is the row it named as the
+// buffer held it, and every other row is as it was.
 void testRowCopy(MetalBackend &backend) {
   constexpr uint16_t kPoison = 0xA5A5;
   const auto check = [&](uint32_t sourceRows, RowRegion from,
@@ -192,6 +196,24 @@ void testRowCopy(MetalBackend &backend) {
   constexpr uint32_t kImageWidth = 5120;
   check(4, {1, kImageWidth, 0}, 5, {2, kImageWidth, 0}, 2, kImageWidth,
         "image rows differ from a CPU copy");
+
+  {
+    constexpr uint32_t kStreams = 8 * kWidth, kGatherRows = 16;
+    constexpr std::array<uint32_t, 3> from{5, 9, 15};
+    MetalBuffer streams = shared(backend, uint64_t{kGatherRows} * kStreams * 2, "row-copy-gather");
+    auto *values = contents<uint16_t>(streams);
+    for (uint64_t i = 0; i < streams.sizeBytes() / 2; ++i) values[i] = static_cast<uint16_t>(i * 2246822519u >> 13);
+    std::vector<uint16_t> expected(values, values + streams.sizeBytes() / 2);
+    CommandGraph graph;
+    for (uint32_t row = 0; row < from.size(); ++row) {
+      std::copy_n(expected.begin() + uint64_t{from[row]} * kStreams, kStreams,
+                  expected.begin() + uint64_t{row} * kStreams);
+      RowCopy::add(graph, streams, {from[row], kStreams, 0}, streams, {row, kStreams, 0}, 1, kStreams);
+    }
+    static_cast<void>(backend.submitCommandAsync(graph.dispatches()).wait());
+    require(std::equal(expected.begin(), expected.end(), values),
+            "rows gathered within one buffer differ from a CPU copy");
+  }
 
   MetalBuffer rows = shared(backend, uint64_t{4} * kWidth * 2, "row-copy-invalid");
   CommandGraph invalid;

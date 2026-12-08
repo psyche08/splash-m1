@@ -6,6 +6,7 @@
 #include "TestCheckpoint.hpp"
 #include "TestDrafts.hpp"
 #include "TestStderr.hpp"
+#include "ane/Program.hpp"
 #include "engine/Bootstrap.hpp"
 #include "engine/RuntimeResources.hpp"
 #include "engine/Engine.hpp"
@@ -1291,14 +1292,21 @@ void testDecodeBreaksKeepTheOutputs(const char *metallibPath) {
   struct Run final {
     std::vector<std::vector<uint32_t>> outputs;
     std::vector<uint64_t> buffers;
+    std::function<std::optional<std::string>(uint32_t)> recallCosts;
+    std::function<void(uint32_t, std::string_view)> rememberCosts;
+    std::function<void(uint32_t)> forgetCosts;
+    std::string legacyCostKey;
     bool mma = false;
     uint32_t layers = 0;
   };
+  const test::TemporaryDirectory calibration("splash-decode-breaks-calibration");
+  const std::string buildId = calibration.path().filename().string();
   constexpr std::array<uint32_t, 4> widths{1, 1, 2, 2};
   const auto run = [&](model::DecodeBreaks breaks) {
     const test::TemporaryDirectory root(std::string("splash-decode-breaks-") +
                                         (breaks == model::DecodeBreaks::Lane ? "lane" : "layer"));
     RuntimeResourcesConfig config = loadableConfig(metallibPath, root.path(), "decode-breaks-test");
+    config.buildId = buildId;
     config.lanes = 2;
     config.verifyRows = model::VerifyRows::All;
     config.decodeBreaks = breaks;
@@ -1309,9 +1317,13 @@ void testDecodeBreaksKeepTheOutputs(const char *metallibPath) {
     require((started.find("(--decode-breaks lane)") != std::string::npos) == (breaks == model::DecodeBreaks::Lane),
             "the start did not say whether decode steps break after every layer");
     metal::MetalBackend &backend = resources->backend();
-    result.mma = ops::ExecutionPlans(backend.capabilities(), config.int8Activations.value_or(config.model.activations()))
-                     .calibration()
-                     .simdgroupMma;
+    const model::RuntimeContext context = resources->modelContext();
+    result.mma = context.operators.calibration().simdgroupMma;
+    result.recallCosts = context.recallStepCosts;
+    result.rememberCosts = context.rememberStepCosts;
+    result.forgetCosts = context.forgetStepCosts;
+    result.legacyCostKey = model::stepCostsKey(context.model, context.kvPages, context.stateStorage,
+                                                context.operators, backend, buildId);
     const EngineMemoryBreakdown &budget = resources->memoryPlan().breakdown();
     std::unique_ptr<model::RuntimeModel> runtime;
     require(static_cast<bool>(resources->memoryGovernor().allocationAdmission()(
@@ -1366,6 +1378,27 @@ void testDecodeBreaksKeepTheOutputs(const char *metallibPath) {
   };
   const Run layer = run(model::DecodeBreaks::Layer);
   const Run lane = run(model::DecodeBreaks::Lane);
+  constexpr uint32_t width = 2;
+  const std::string legacyKey = layer.legacyCostKey + std::to_string(width);
+  const bool wroteLegacy = ane::remember(legacyKey, "layer costs");
+  const auto layerCosts = layer.recallCosts(width);
+  const auto laneCosts = lane.recallCosts(width);
+  lane.rememberCosts(width, "lane costs");
+  const auto newLaneCosts = lane.recallCosts(width);
+  const auto newLayerCosts = layer.recallCosts(width);
+  lane.forgetCosts(width);
+  const auto layerCostsAfterForget = layer.recallCosts(width);
+  layer.forgetCosts(width);
+  ane::forget(legacyKey);
+  require(wroteLegacy && layerCosts == "layer costs", "layer mode did not recall its existing decode costs");
+  require(newLaneCosts == "lane costs", "lane mode did not recall its own decode costs");
+  if (layer.mma) {
+    require(!laneCosts && newLayerCosts == "layer costs" && layerCostsAfterForget == "layer costs",
+            "lane mode used the layer mode's decode costs cache on Apple7/8");
+  } else {
+    require(laneCosts == "layer costs" && newLayerCosts == "lane costs" && !layerCostsAfterForget,
+            "equivalent decode modes did not share cached costs");
+  }
   require(layer.outputs == lane.outputs, "a decode step's tokens changed with its command buffer breaks");
   for (size_t cycle = 0; cycle < widths.size(); ++cycle) {
     const uint32_t width = widths[cycle], share = (layer.layers + width - 1) / width;
@@ -1379,6 +1412,69 @@ void testDecodeBreaksKeepTheOutputs(const char *metallibPath) {
                 " command buffers under layer and " + std::to_string(lane.buffers[cycle]) + " under lane, not " +
                 std::to_string(fewer) + " fewer");
   }
+}
+
+// --prefill-output-rows: the start says read when it is, and a target
+// without hyper-connections, which outputs a chunk's read rows alone already
+// where it can, serves the same tokens under both. The loadable model's
+// prompt and two decode cycles, once a mode.
+void testPrefillOutputRowsOnATargetWithoutHyperConnections(const char *metallibPath) {
+  const auto run = [&](model::PrefillOutputRows rows) {
+    const bool read = rows == model::PrefillOutputRows::Read;
+    const test::TemporaryDirectory root(std::string("splash-prefill-output-rows-") + (read ? "read" : "all"));
+    RuntimeResourcesConfig config = loadableConfig(metallibPath, root.path(), "prefill-output-rows-test");
+    config.prefillOutputRows = rows;
+    std::unique_ptr<RuntimeResources> resources;
+    const std::string started = test::capturedStderr([&] { resources = RuntimeResources::create(config, 0); });
+    require((started.find("(--prefill-output-rows read)") != std::string::npos) == read,
+            "the start did not say which rows a prompt chunk's last layer outputs");
+    require(resources->modelContext().prefillOutputRows == rows,
+            "the model context does not carry the prompt chunk's output rows");
+    const EngineMemoryBreakdown &budget = resources->memoryPlan().breakdown();
+    std::unique_ptr<model::RuntimeModel> runtime;
+    require(static_cast<bool>(resources->memoryGovernor().allocationAdmission()(
+                budget.sharedPrefillBytes + budget.sharedDecodeBytes,
+                [&] { runtime = model::createRuntime(resources->modelContext()); })),
+            "the prefill output rows runtime's arenas were refused");
+    const KvPool::RunwayHold runway(resources->kvPool());
+    static_cast<void>(runtime->warmupPrefill(model::ExecutionLimits::prefillTokenBudget));
+    for (const uint32_t width : runtime->prefillRowClasses()) static_cast<void>(runtime->warmupPrefill(width));
+    static_cast<void>(runtime->warmupDecodeBatch(1));
+    static_cast<void>(test::capturedStderr([&] { static_cast<void>(runtime->warmupCompositeStateRestore()); }));
+    resources->backend().beginServing();
+    auto &executor = dynamic_cast<model::Runtime &>(*runtime);
+    std::vector<std::vector<uint32_t>> outputs;
+    static_cast<void>(test::capturedStderr([&] {
+      const uint64_t id = 640;
+      std::vector<uint32_t> prompt(11);
+      std::iota(prompt.begin(), prompt.end(), 17);
+      const std::vector<uint32_t> pages{0, 1};
+      executor.beginColdRequest({.id = id, .prompt = prompt, .maxNewTokens = 64}, 0);
+      ModelBatchItem item{.requestId = id,
+                          .logicalPosition = 0,
+                          .tokenCount = static_cast<uint32_t>(prompt.size()),
+                          .pageTable = pages,
+                          .pageTableRevision = 1};
+      item.inputTokens = prompt;
+      const auto prefilled =
+          executor.prefill({.kind = WorkKind::Prefill, .items = {{id, static_cast<uint32_t>(prompt.size())}}},
+                           std::span<const ModelBatchItem>(&item, 1));
+      require(prefilled.size() == 1 && prefilled[0].failure.empty(), "a prefill output rows prompt failed");
+      ModelBatchItem next{.requestId = id, .logicalPosition = prompt.size(), .pageTable = pages, .pageTableRevision = 1};
+      for (uint32_t cycle = 0; cycle < 2; ++cycle) {
+        const auto decoded =
+            executor.decode({.kind = WorkKind::Decode, .items = {{id, 0}}}, std::span<const ModelBatchItem>(&next, 1));
+        require(decoded.size() == 1 && decoded[0].failure.empty() && !decoded[0].outputTokens.empty(),
+                "a prefill output rows cycle failed");
+        outputs.push_back(decoded[0].outputTokens);
+        next.logicalPosition += decoded[0].outputTokens.size() - decoded[0].outputTokensWithoutKv;
+      }
+      executor.end(id);
+    }));
+    return outputs;
+  };
+  require(run(model::PrefillOutputRows::All) == run(model::PrefillOutputRows::Read),
+          "a target without hyper-connections served other tokens under --prefill-output-rows read");
 }
 
 // Where eight lanes leave less context than four would, the start says so
@@ -2652,6 +2748,7 @@ int main(int argc, char **argv) {
       testAPreparedWidthCreatesNothingWhileServing(argv[1]);
       testANarrowCausalDraftServes(argv[1]);
       testDecodeBreaksKeepTheOutputs(argv[1]);
+      testPrefillOutputRowsOnATargetWithoutHyperConnections(argv[1]);
       testARelaunchKeepsTheLanesNote(argv[1]);
       testSpilledRuntimeBoundary(argv[1]);
       testThePlanCountsTheSpilledKvReadersTables(argv[1]);

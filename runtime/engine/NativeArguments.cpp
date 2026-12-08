@@ -248,6 +248,10 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
       if (value != "layer" && value != "lane")
         throw UsageError("--decode-breaks requires layer or lane");
       result.decodeBreaks = value == "lane" ? model::DecodeBreaks::Lane : model::DecodeBreaks::Layer;
+    } else if (option == "--prefill-output-rows") {
+      if (value != "all" && value != "read")
+        throw UsageError("--prefill-output-rows requires all or read");
+      result.prefillOutputRows = value == "read" ? model::PrefillOutputRows::Read : model::PrefillOutputRows::All;
     } else if (option == "--max-concurrent-requests") {
       if (!parsePositive(value, result.lanes) || result.lanes > model::ExecutionLimits::maximumBatchWidth)
         throw UsageError("--max-concurrent-requests requires an integer in [1, " +

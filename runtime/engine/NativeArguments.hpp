@@ -110,6 +110,10 @@ struct NativeArguments final {
   // --decode-breaks layer|lane: where a decode step's layers end their
   // command buffers on Apple7/8 (RuntimeResourcesConfig::decodeBreaks).
   model::DecodeBreaks decodeBreaks = model::DecodeBreaks::Layer;
+  // --prefill-output-rows all|read: the rows a prompt chunk's last layer
+  // outputs on a hyper-connected target
+  // (RuntimeResourcesConfig::prefillOutputRows).
+  model::PrefillOutputRows prefillOutputRows = model::PrefillOutputRows::All;
   // --max-concurrent-requests REQUESTS: the lanes the runtime runs, 1 to
   // ExecutionLimits::maximumBatchWidth (RuntimeResourcesConfig::lanes).
   uint32_t lanes = model::ExecutionLimits::defaultLanes;

@@ -78,7 +78,12 @@ private:
   // The family's prefill layers. The streams start as the embedding's rows;
   // every MoE adds its rows to zeros into the branch the next mix adds to the
   // streams; the final mix goes into buffers.hidden[1], a decode step's into
-  // its final hidden (QwenTargetDecodeBuffers::finalHidden).
+  // its final hidden (QwenTargetDecodeBuffers::finalHidden). A prompt chunk's
+  // last layer that outputs its read rows alone (planReadRows) writes every
+  // row's K/V, QSA index and pending keys as ever and runs from its
+  // attention's read on with read row i as row i of each buffer
+  // (addReadStreams), and the end copies the final mix's rows to their rows
+  // of buffers.hidden[1], whose other rows keep what an earlier command left.
   void addPrefillBegin(PrefillStep &step) const;
   [[nodiscard]] bool attends(uint32_t index) const;
   void addPrefillLayer(PrefillStep &step, uint32_t index) const;
@@ -90,6 +95,15 @@ private:
   [[nodiscard]] const ops::BlockMoeWeights *moe(uint32_t index) const;
   void addPrefillExperts(PrefillStep &step, uint32_t index) const;
   [[nodiscard]] metal::MetalBuffer addPrefillEnd(PrefillStep &step) const;
+  // Before prefill layer `index`: the step's read rows of it and its MoE's
+  // plan of them (QwenTarget::planOutputRows), where its chunk asks for them
+  // (PrefillOutputRows::Read) and the layer can output them alone; none
+  // otherwise, and the layer outputs every row (the definition names where).
+  void planReadRows(PrefillStep &step, uint32_t index) const;
+  // The read rows' streams and injection weights as rows 0.. of their
+  // buffers, read row i as row i, once the layer's mixer mix has read and
+  // written every row of them; nothing for a step that outputs every row.
+  void addReadStreams(PrefillStep &step) const;
 
   // A step's mix of the streams through `hyper` into `output` and, when it
   // injects, the injection weights into the step's scratch; with `combines`,
@@ -98,9 +112,12 @@ private:
   // tables its norm and low step write as their plans take them, its down
   // projection applying the low step itself where it can, and with `next`,
   // the projection that reads `output` first takes the table the mix writes
-  // (the returned input).
+  // (the returned input). With `rows`, the mix of the first `rows` rows of
+  // the streams alone (a step's read rows, addReadStreams), on its chunk's
+  // plans at those rows (ops::Linear::plan), which compute each row as the
+  // chunk's do; else of every row of the step.
   ops::PreparedInput addMix(PrefillStep &step, const Qwen4HyperWeights &hyper, metal::MetalBuffer output,
-                            bool combines, const ops::Projection *next = nullptr) const;
+                            bool combines, const ops::Projection *next = nullptr, uint32_t rows = 0) const;
   // Whether layer application `index`'s FFN output joins the streams in the
   // norm of the mix after it (addMix's `combines`), as a mixer's always does,
   // rather than in a combine of its own: in a decode step, unless something

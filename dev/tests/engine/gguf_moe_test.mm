@@ -1740,6 +1740,110 @@ int routingLoads(MetalBackend &backend) {
   return failures;
 }
 
+// A prompt chunk's read rows as a step of their own, as a target of hyper-connected layers runs its last layer's
+// experts under --prefill-output-rows read (Qwen4ExpTarget::planReadRows): the last row of a 263-row chunk on 32-row
+// tiles alone, and rows 7, 40, 131 and 262 of it, each set moved to rows 0.. of a step of that many rows, at another
+// place in the router's tile and in its experts' tiles than in the chunk. On the chunk's configuration
+// (MoE::plan(shape, n, chunk.configuration())) every row whose routes ran the tile kinds they ran in the chunk is
+// the chunk's row bit for bit, and on the MMA tiles of Apple7/8 that is every row of both models: AF4G64 routed
+// experts beside an 8-bit shared expert of groups of 128 where its rows hold whole ones (the formats of the 35B MLX
+// checkpoint the option is measured on), with the int8 passes where the device runs them and without, and Q4_K
+// gate and up. On the 8-row tiles that many rows would plan by themselves (ExecutionPlans::moe), Apple7/8 move
+// those formats' routes to the column tile (moe_mma_column_format), so the rows compare across tile kinds there:
+// the counts say how many.
+int readRows(MetalBackend &backend) {
+  int failures = 0;
+  const bool int8Runs = kShape.compiledRouting()->activationSuffix.empty() &&
+                        splash::ops::Linear(backend.capabilities(), splash::ops::Int8Activations::On,
+                                            splash::ops::StepKind::Prefill)
+                            .calibration()
+                            .projection.prefillInt8;
+  Buffers b;
+  b.input = activations(uint64_t{kMaximumRows} * kHidden);
+  b.residual = activations(uint64_t{kMaximumRows} * kHidden);
+  for (float &v : b.residual) v = bf16(0.1f * v);
+  b.moe.input = bfloatBuffer(backend, b.input, "moe-input");
+  b.moe.residual = bfloatBuffer(backend, b.residual, "moe-residual");
+  b.moe.output = zeros(backend, uint64_t{kMaximumRows} * kHidden * 2, "moe-output");
+  const Fmt routed = fmtNamed("af4g64");
+  const Fmt shared = fmtNamed(kHidden % 128 == 0 && kIntermediate % 128 == 0 ? "af8g128" : "af8g64");
+  const Model affine = makeModel(backend, kShape, {routed, routed, routed, shared, shared, shared});
+  const Model q4k = makeModel(backend, kShape, Q4K, true);
+  const splash::ops::BlockMoeWeights *block = &affine.weights;
+  struct Case final {
+    const Model *model;
+    bool int8;
+  };
+  std::vector<Case> cases{{&affine, false}};
+  if (int8Runs && splash::ops::moeInt8Experts(kShape, {&block, 1})) cases.push_back({&affine, true});
+  cases.push_back({&q4k, false});
+  const std::vector<std::vector<uint32_t>> sets{{kMaximumRows - 1}, {7, 40, 131, kMaximumRows - 1}};
+  for (const Case &c : cases) {
+    const Model &m = *c.model;
+    const std::string formats = formatNames(m) + (c.int8 ? " int8" : "");
+    const int before = failures;
+    std::map<std::pair<uint32_t, uint32_t>, GateUp> products;
+    Stats stats;
+    MoeConfig config = moeConfig(backend, MoeExpertTile::M32);
+    config.int8Passes = c.int8;
+    const MoePlan chunkPlan = MoE::plan(kShape, kMaximumRows, config);
+    const MoeRun chunk = runPlan(backend, m, b, chunkPlan, products, stats, formats + " read rows' chunk");
+    uint32_t compared = 0, acrossKinds = 0, ownCompared = 0, ownAcrossKinds = 0;
+    for (const std::vector<uint32_t> &rows : sets) {
+      const uint32_t n = uint32_t(rows.size());
+      Buffers moved;
+      moved.input.resize(uint64_t{kMaximumRows} * kHidden);
+      moved.residual.resize(uint64_t{kMaximumRows} * kHidden);
+      for (uint32_t i = 0; i < n; ++i) {
+        std::copy_n(b.input.begin() + uint64_t{rows[i]} * kHidden, kHidden, moved.input.begin() + uint64_t{i} * kHidden);
+        std::copy_n(b.residual.begin() + uint64_t{rows[i]} * kHidden, kHidden,
+                    moved.residual.begin() + uint64_t{i} * kHidden);
+      }
+      moved.moe.input = bfloatBuffer(backend, moved.input, "moe-read-input");
+      moved.moe.residual = bfloatBuffer(backend, moved.residual, "moe-read-residual");
+      moved.moe.output = zeros(backend, uint64_t{kMaximumRows} * kHidden * 2, "moe-read-output");
+      // The moved rows' own fp64 products (runPlan keeps them by row).
+      std::map<std::pair<uint32_t, uint32_t>, GateUp> movedProducts;
+      // Row i of `run` against the chunk's row rows[i].
+      const auto compare = [&](const MoeRun &run, uint32_t &same, uint32_t &across, const std::string &label) {
+        for (uint32_t i = 0; i < n; ++i) {
+          const auto kinds = run.column.begin() + uint64_t{i} * kRoutes;
+          if (!std::equal(kinds, kinds + kRoutes, chunk.column.begin() + uint64_t{rows[i]} * kRoutes)) {
+            ++across;
+            continue;
+          }
+          ++same;
+          const auto row = run.output.begin() + uint64_t{i} * kHidden;
+          if (!std::equal(row, row + kHidden, chunk.output.begin() + uint64_t{rows[i]} * kHidden)) {
+            printf("  %s: row %u differs from the chunk's row %u FAIL\n", label.c_str(), i, rows[i]);
+            ++failures;
+          }
+        }
+      };
+      const std::string label = formats + " read rows n=" + std::to_string(n);
+      const uint32_t acrossBefore = acrossKinds;
+      compare(runPlan(backend, m, moved, MoE::plan(kShape, n, chunkPlan.configuration()), movedProducts, stats,
+                      label),
+              compared, acrossKinds, label);
+      if (mmaTiles(backend) && acrossKinds != acrossBefore) {
+        printf("  %s: on the chunk's configuration %u rows ran other tile kinds than in the chunk FAIL\n",
+               label.c_str(), acrossKinds - acrossBefore);
+        ++failures;
+      }
+      // A step of so few rows plans no int8 passes by itself (selectMoe), so the chunk's int8 rows have none of
+      // its own plan's to compare.
+      if (!c.int8)
+        compare(runPlan(backend, m, moved, MoE::plan(kShape, n, moeConfig(backend, MoeExpertTile::M8)),
+                        movedProducts, stats, label + " (8-row tiles)"),
+                ownCompared, ownAcrossKinds, label + " (8-row tiles)");
+    }
+    printf("%-20s read rows 1 and 4 of a 263-row chunk as steps of their own: on the chunk's configuration %u rows "
+           "bitwise the chunk's, %u across tile kinds; on 8-row tiles %u bitwise, %u across tile kinds %s\n",
+           formats.c_str(), compared, acrossKinds, ownCompared, ownAcrossKinds, failures > before ? "FAIL" : "ok");
+  }
+  return failures;
+}
+
 // A router of a quantized format's native rows, as an MLX checkpoint's
 // quantized router loads, routes as the F32 values the token gather decodes
 // from them: the same experts, routing weights and outputs bit for bit, in
@@ -2174,12 +2278,14 @@ int stagedTiles(MetalBackend &backend, const char *metallib) {
 int main(int argc, const char *argv[]) {
   @autoreleasepool {
     const bool stress = argc == 4 && std::string(argv[2]) == "float-stress";
-    if (argc != 2 && !stress) {
-      std::cerr << "usage: gguf-moe <production-and-test.metallib> [float-stress <iterations>]\n";
+    const bool readRowsOnly = argc == 3 && std::string_view(argv[2]) == "read-rows";
+    if (argc != 2 && !stress && !readRowsOnly) {
+      std::cerr << "usage: gguf-moe <production-and-test.metallib> [float-stress <iterations> | read-rows]\n";
       return 2;
     }
     try {
       MetalBackend backend(argv[1]);
+      if (readRowsOnly) return readRows(backend) != 0;
       if (stress) {
         const int iterations = std::atoi(argv[3]);
         int failed = 0;
@@ -2195,7 +2301,7 @@ int main(int argc, const char *argv[]) {
                                          nativePairs(backend) + floatPairs(backend) + floatSegments(backend, 64) +
                                          floatSegments(backend, 96) + floatOnlyChain(backend)
                                    : 0) +
-                           moe(backend) + routingLoads(backend) + (floats ? nativeRouter(backend) : 0) +
+                           moe(backend) + routingLoads(backend) + readRows(backend) + (floats ? nativeRouter(backend) : 0) +
                            permutedSlots(backend) +
                            laneRowsRoute(backend, "lanes of 8/5/2/1/7/3/8/1 rows, 29 of no lane", 64,
                                          {{0, 8}, {8, 5}, {13, 2}, {15, 1}, {16, 7}, {23, 3}, {26, 8}, {34, 1}}) +

@@ -666,7 +666,7 @@ RuntimeResources::RuntimeResources(
     AneFfnStart aneFfn, kv::Format kvFormat, std::string buildId, std::function<bool()> cancelled,
     std::unique_ptr<model::KvBlockCache> blockCache,
     std::unique_ptr<model::KvHistoryStream> historyStream, bool spillAlways,
-    model::VerifyRows verifyRows, model::DecodeBreaks decodeBreaks)
+    model::VerifyRows verifyRows, model::DecodeBreaks decodeBreaks, model::PrefillOutputRows prefillOutputRows)
     : persistentCache_(std::move(persistentCache)),
       backend_(std::move(backend)), readers_(std::move(readers)), model_(std::move(model)),
       operators_(std::move(operators)),
@@ -687,7 +687,7 @@ RuntimeResources::RuntimeResources(
                                                 }}),
       aneFfnOutcome_(aneFfn.outcome), kvFormat_(kvFormat), buildId_(std::move(buildId)),
       cancelled_(std::move(cancelled)), spillAlways_(spillAlways), verifyRows_(verifyRows),
-      decodeBreaks_(decodeBreaks) {
+      decodeBreaks_(decodeBreaks), prefillOutputRows_(prefillOutputRows) {
   if (aneFfn.outcome.kind == AneFfnOutcome::Kind::Pending) aneFfnPending_ = std::move(aneFfn);
 }
 
@@ -1144,6 +1144,9 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
   if (config.decodeBreaks == model::DecodeBreaks::Lane)
     logLine("Decode steps end a command buffer after each lane's share of their layers on Apple7/8, not after "
             "every layer (--decode-breaks lane).");
+  if (config.prefillOutputRows == model::PrefillOutputRows::Read)
+    logLine("A prompt chunk's last layer outputs each request's last row alone on a hyper-connected target, not "
+            "every row (--prefill-output-rows read).");
 
   // The automatic tier keeps its staging only where the plan holds the model
   // and the requested context beside it, the parts as they load, or where
@@ -1424,7 +1427,8 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
         std::move(memoryGovernor), startClaim, std::move(startScope), std::move(kvPages), std::move(stateStorage),
         std::move(kvTier), std::move(disk.space), std::move(kvPool), std::move(cache),
         std::move(aneFfn), config.kvFormat, config.buildId, config.cancelled, std::move(blockCache),
-        std::move(historyStream), config.kvSpillAlways, config.verifyRows, config.decodeBreaks));
+        std::move(historyStream), config.kvSpillAlways, config.verifyRows, config.decodeBreaks,
+        config.prefillOutputRows));
     result->adoptPersistentCache();
     return result;
   } catch (const RuntimeResourcesError &) {
@@ -1580,13 +1584,15 @@ bool RuntimeResources::closePersistentCache() {
 
 model::RuntimeContext RuntimeResources::modelContext() {
   // A start's measured step costs stay beside the split's calibrations.
-  const std::string key =
+  std::string key =
       model::stepCostsKey(model_, *kvPages_, *stateStorage_, operators_, *backend_, cacheIdentity_.buildId);
+  if (operators_.calibration().simdgroupMma && decodeBreaks_ == model::DecodeBreaks::Lane)
+    key += "decode-breaks lane ";
   return {*backend_, model_, *kvPages_, *stateStorage_, operators_, aneFfn_.get(), blockCache_.get(),
           historyStream_.get(), verifyRows_, [key](uint32_t lanes) { return ane::recall(key + std::to_string(lanes)); },
           [key](uint32_t lanes, std::string_view line) { ane::remember(key + std::to_string(lanes), line); },
           [key](uint32_t lanes) { ane::forget(key + std::to_string(lanes)); },
-          memoryPlan_.breakdown().maximumBatchWidth, decodeBreaks_};
+          memoryPlan_.breakdown().maximumBatchWidth, decodeBreaks_, prefillOutputRows_};
 }
 
 EngineSpillConfig RuntimeResources::spillConfig() const noexcept {

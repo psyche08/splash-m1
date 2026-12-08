@@ -142,30 +142,84 @@ std::vector<metal::MetalBuffer> Qwen4ExpTarget::addPrefill(metal::CommandGraph &
 
 ops::PreparedInput Qwen4ExpTarget::addMix(PrefillStep &step, const Qwen4HyperWeights &hyper,
                                           metal::MetalBuffer output, bool combines,
-                                          const ops::Projection *next) const {
+                                          const ops::Projection *next, uint32_t rows) const {
   const Qwen4Scratch &h = step.scratch;
   const ops::LinearScratch scratch = step.buffers.linearScratch;
   const ops::Linear &linear = this->linear(step);
   const ops::HyperShape hs = hyperShape(geometry_);
+  // A step's own rows take its plans as ever (ops::Linear::plan).
+  if (!rows) rows = step.rows;
+  const auto plan = [&](const ops::Projection &projection,
+                        ops::LinearEpilogue epilogue = ops::LinearEpilogue::None) {
+    return linear.plan(projection, rows, epilogue, nullptr, step.rows);
+  };
   ops::HyperConnection::addNorm(step.graph, h.streams, hyper.norm, hyper.inject, h.normalized, h.weights, hs,
-                                step.rows, operators_.hyperNormTile(step.rows), combines ? h.branch : metal::MetalBuffer{});
+                                rows, operators_.hyperNormTile(rows), combines ? h.branch : metal::MetalBuffer{});
   // The down projection's plan runs the low step as its epilogue where its
   // tile takes it and the up projection reads the low rows plain: the low
   // step of its own took 1.0 us a mix at 16 rows on a 16-core M5 Pro, its
   // dispatch. Else it runs apart, into the up projection's table where that
   // reads one.
-  const ops::LinearPlan downPlan = linear.plan(hyper.down, step.rows), upPlan = linear.plan(hyper.up, step.rows);
+  const ops::LinearPlan downPlan = plan(hyper.down), upPlan = plan(hyper.up);
   const bool lowInDown =
       upPlan.input() == ops::LinearInput::Plain && ops::Linear::takesHyperLow(downPlan, hyper.down);
   linear.add(step.graph, {.input = h.normalized, .output = h.low, .scratch = scratch}, hyper.down,
-             lowInDown ? linear.plan(hyper.down, step.rows, ops::LinearEpilogue::HyperLow) : downPlan);
+             lowInDown ? plan(hyper.down, ops::LinearEpilogue::HyperLow) : downPlan);
   ops::PreparedInput prepared =
       lowInDown ? ops::PreparedInput{}
-                : ops::HyperConnection::addLow(step.graph, h.low, hs, step.rows, scratch, upPlan.input());
+                : ops::HyperConnection::addLow(step.graph, h.low, hs, rows, scratch, upPlan.input());
   linear.add(step.graph, {.input = h.low, .output = h.gate, .scratch = scratch, .prepared = std::move(prepared)},
              hyper.up, upPlan);
-  return ops::HyperConnection::addMix(step.graph, h.normalized, h.gate, std::move(output), hs, step.rows, scratch,
-                                      next ? linear.plan(*next, step.rows).input() : ops::LinearInput::Plain);
+  return ops::HyperConnection::addMix(step.graph, h.normalized, h.gate, std::move(output), hs, rows, scratch,
+                                      next ? plan(*next).input() : ops::LinearInput::Plain);
+}
+
+// The layer outputs every row, as without the option, where its output path
+// on the read rows alone is not known to leave them, and what else follows
+// the chunk's rows, as they are:
+// - a looped layout, which no test runs so;
+// - a layer the hot experts' stage takes (ops::HotExperts, its trace too),
+//   which counts and computes the chunk's expert tiles;
+// - a layer whose experts stream, whose load sizes itself by its plans' rows
+//   and brings in what the first decode steps route;
+// - a step the Neural Engine's FFN split takes, a target with a sliding
+//   window, and a command whose lanes hold spilled K/V, which no Qwen4
+//   layout runs with read rows in any test;
+// - on Apple7/8, a chunk whose own plan runs 8-row expert tiles (at most 32
+//   rows of the 35B's), where a route's kernel follows its expert's rows in
+//   the step (moe_mma_column_format) and there is nothing to save.
+// On Apple7/8 the read rows' plan keeps the chunk's tiles (its MoeConfig), so
+// that each route runs the kernel it ran in the chunk and a read row is the
+// chunk's bit for bit, for every expert format but Q2_0, which runs an
+// expert's only small tile on the column tile in every pass. The staged
+// passes of other GPUs pick a route's tile by its expert's rows in the step
+// whatever the plan: there a read row differs from the chunk's in its last
+// bits, as the Qwen3.5 architecture's does, on planOutputRows' own plan.
+void Qwen4ExpTarget::planReadRows(PrefillStep &step, uint32_t index) const {
+  step.readRows.clear();
+  if (!step.readRowsAlone || step.decode || index + 1 != geometry_.layers) return;
+  const bool mma = operators_.calibration().simdgroupMma;
+  if (weights_.loop || (hotExperts_ && hotExperts_->takes(index)) || applications_[index]->ffn.stream ||
+      step.aneFfn || geometry_.kvLayout.windowTokens || step.spilled.active() ||
+      (mma && step.moe->tileRows() == uint32_t(ops::MoeExpertTile::M8)))
+    return;
+  const ops::MoeConfig chunk = step.moe->configuration();
+  planOutputRows(step, index);
+  if (mma && !step.readRows.empty()) step.moe = ops::MoE::plan(geometry_.moeShape(), step.outputRows(), chunk);
+}
+
+// The rows ascend and read row i is row i or a later one, so each copy reads
+// a row no copy before it wrote. The fp32 values are copied bit for bit, two
+// bf16 words a value.
+void Qwen4ExpTarget::addReadStreams(PrefillStep &step) const {
+  const Qwen4Scratch &h = step.scratch;
+  const uint32_t width = 2 * geometry_.streamWidth(), weights = 2 * geometry_.hyperConnections;
+  for (uint32_t row = 0; row < step.readRows.size(); ++row) {
+    const uint32_t from = step.readRows[row];
+    if (from == row) continue;
+    ops::RowCopy::add(step.graph, h.streams, {from, width, 0}, h.streams, {row, width, 0}, 1, width);
+    ops::RowCopy::add(step.graph, h.weights, {from, weights, 0}, h.weights, {row, weights, 0}, 1, weights);
+  }
 }
 
 void Qwen4ExpTarget::addPrefillBegin(PrefillStep &step) const {
@@ -194,6 +248,7 @@ void Qwen4ExpTarget::addPrefillLayer(PrefillStep &step, uint32_t index) const {
     return rowsOf<uint16_t>(buffer, begin, count, width);
   };
   const Qwen4ExpLayerWeights &layer = *applications_[index];
+  planReadRows(step, index);
   addLoop(step, index);
   if (layer.ple) {
     const Qwen4PleWeights &ple = *layer.ple;
@@ -244,7 +299,10 @@ void Qwen4ExpTarget::addPrefillLayer(PrefillStep &step, uint32_t index) const {
                           step.decode ? addDecodeQsa(step, *layer.indexer) : addPrefillQsa(step, *layer.indexer));
       },
       layer.mixer);
-  addMix(step, layer.ffnHyper, b.normalized, true);
+  // The mixer wrote its output rows' branch (the read rows' as rows 0..,
+  // QwenTarget::addPrefillMixer), which the FFN's mix adds to their streams.
+  addReadStreams(step);
+  addMix(step, layer.ffnHyper, b.normalized, true, nullptr, step.outputRows());
   ops::MoE::addRouting(step.graph, step.ffn, layer.ffn, *step.moe);
 }
 
@@ -313,7 +371,8 @@ void Qwen4ExpTarget::addPrefillExperts(PrefillStep &step, uint32_t index) const 
   ops::MoE::addRouted(step.graph, step.ffn, applications_[index]->ffn, *step.moe, nullptr,
                      step.decode ? nullptr : hotExperts_.get(), index);
   if (!defersCombine(step, index))
-    ops::HyperConnection::addCombine(step.graph, h.streams, h.branch, h.weights, hyperShape(geometry_), step.rows);
+    ops::HyperConnection::addCombine(step.graph, h.streams, h.branch, h.weights, hyperShape(geometry_),
+                                     step.outputRows());
   // The draft reads a decode step's every row of the layers it captures: the
   // mean of their streams, unless it reads the next layer's mix
   // (addPrefillLayer).
@@ -330,7 +389,10 @@ void Qwen4ExpTarget::addPrefillExperts(PrefillStep &step, uint32_t index) const 
 }
 
 // A decode step's head reads every row of the final mix, which takes the
-// table the head's plan reads where it runs in one pass (addHead).
+// table the head's plan reads where it runs in one pass (addHead). A prompt
+// chunk whose last layer output its read rows alone mixes those, into the
+// normalized rows its experts have read, and copies each to its row of the
+// output.
 metal::MetalBuffer Qwen4ExpTarget::addPrefillEnd(PrefillStep &step) const {
   const bool combines = defersCombine(step, geometry_.layers - 1);
   if (const QwenTargetDecodeBuffers *d = step.decode) {
@@ -338,6 +400,11 @@ metal::MetalBuffer Qwen4ExpTarget::addPrefillEnd(PrefillStep &step) const {
     addHead(step.graph, linear(step), d->finalHidden, d->logits, step.rows, step.buffers.linearScratch,
             addMix(step, weights_.finalHyper, d->finalHidden, combines, head));
     return d->finalHidden;
+  }
+  if (!step.readRows.empty()) {
+    addMix(step, weights_.finalHyper, step.buffers.normalized, combines, nullptr, step.outputRows());
+    addReadRows(step, step.buffers.normalized, step.buffers.hidden[1]);
+    return step.buffers.hidden[1];
   }
   addMix(step, weights_.finalHyper, step.buffers.hidden[1], combines);
   return step.buffers.hidden[1];

@@ -157,6 +157,7 @@ void printUsage(std::string_view executable) {
       " [--ple-memory BYTES|auto|off]"
       " [--expert-memory BYTES|auto|off] [--sparse-kv-memory BYTES|auto]"
       " [--kv-spill always] [--verify-rows auto|all] [--decode-breaks layer|lane]"
+      " [--prefill-output-rows all|read]"
       " [--prefill-mode bounded|full] [--prefill-bound-ms MILLISECONDS]"
       " [--prefill-bound-scope buffer|command] [--contended-prefill-rows ROWS]"
       " [--max-concurrent-requests REQUESTS]");
@@ -249,6 +250,7 @@ bootstrapConfig(const engine::NativeArguments &arguments) {
   config.resources.kvSpillAlways = arguments.kvSpillAlways;
   config.resources.verifyRows = arguments.verifyRows;
   config.resources.decodeBreaks = arguments.decodeBreaks;
+  config.resources.prefillOutputRows = arguments.prefillOutputRows;
   config.resources.lanes = arguments.lanes;
   config.resources.int8Activations = arguments.int8Activations;
   config.resources.weights = arguments.weights;

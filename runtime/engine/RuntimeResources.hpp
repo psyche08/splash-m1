@@ -176,6 +176,9 @@ struct RuntimeResourcesConfig {
   // --decode-breaks: where a decode step's layers end their command buffers
   // on Apple7/8 (model::DecodeBreaks).
   model::DecodeBreaks decodeBreaks = model::DecodeBreaks::Layer;
+  // --prefill-output-rows: the rows a prompt chunk's last layer outputs on a
+  // hyper-connected target (model::PrefillOutputRows).
+  model::PrefillOutputRows prefillOutputRows = model::PrefillOutputRows::All;
   // --max-concurrent-requests: the lanes the runtime runs and plans for.
   uint32_t lanes = model::ExecutionLimits::defaultLanes;
   // --activations: whether the plans may round activations to int8 where
@@ -399,7 +402,8 @@ private:
                    AneFfnStart aneFfn, kv::Format kvFormat, std::string buildId, std::function<bool()> cancelled,
                    std::unique_ptr<model::KvBlockCache> blockCache,
                    std::unique_ptr<model::KvHistoryStream> historyStream, bool spillAlways,
-                   model::VerifyRows verifyRows, model::DecodeBreaks decodeBreaks);
+                   model::VerifyRows verifyRows, model::DecodeBreaks decodeBreaks,
+                   model::PrefillOutputRows prefillOutputRows);
   // Takes back the restore points the last process left in a persistent
   // tier (Cache::adopt) and opens its files for this one.
   void adoptPersistentCache();
@@ -445,6 +449,8 @@ private:
   model::VerifyRows verifyRows_ = model::VerifyRows::Auto;
   // --decode-breaks, which modelContext() passes on.
   model::DecodeBreaks decodeBreaks_ = model::DecodeBreaks::Layer;
+  // --prefill-output-rows, which modelContext() passes on.
+  model::PrefillOutputRows prefillOutputRows_ = model::PrefillOutputRows::All;
   // Ends a probation once it has lasted, unless the process stops first.
   std::thread probation_;
   std::mutex probationMutex_;

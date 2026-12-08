@@ -28,6 +28,13 @@ public:
   // a decode step's rows as its selector laid them out, or the row of the
   // final position of the prefill chunk that ended a prompt.
   [[nodiscard]] static std::span<const float> lastLogits(const Runtime &runtime, uint32_t lane);
+  // A Qwen4 prefill chunk's final hidden row, including an intermediate
+  // chunk whose output was never copied to the head.
+  [[nodiscard]] static std::span<const uint16_t> qwen4PrefillRow(const Runtime &runtime, uint32_t chunk, uint32_t row);
+  // Every later prefill command's chunks ask their last layer for `rows`
+  // (--prefill-output-rows), in place of what the runtime started with: for
+  // comparing the two in one runtime, over the same pages and lanes.
+  static void setPrefillOutputRows(Runtime &runtime, PrefillOutputRows rows);
   // The target rows the last prefill command captured for the draft in its
   // chunk `chunk`'s buffer, until the next prefill: bf16 rows of each target
   // layer id the draft reads (its target_layer_ids, hiddenSize values each,

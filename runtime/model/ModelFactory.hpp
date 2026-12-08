@@ -151,6 +151,9 @@ struct RuntimeContext final {
   // Where a decode step's layers end their command buffers on Apple7/8
   // (--decode-breaks).
   DecodeBreaks decodeBreaks = DecodeBreaks::Layer;
+  // The rows a prompt chunk's last layer outputs on a hyper-connected target
+  // (--prefill-output-rows).
+  PrefillOutputRows prefillOutputRows = PrefillOutputRows::All;
 };
 
 // What the step costs a start's decode warmups measure follow

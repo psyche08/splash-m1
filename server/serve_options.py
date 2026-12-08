@@ -1233,6 +1233,19 @@ SERVE_OPTIONS = (
         engine=EngineArgument("--decode-breaks"),
     ),
     ServeOption(
+        "--prefill-output-rows",
+        "requests",
+        dict(
+            choices=("all", "read"),
+            default="all",
+            help="the rows a prompt's last layer outputs on Qwen4-35B-A3B "
+            "(default: all, every row; read, each request's last row alone, "
+            "the one the engine reads, where the layer can; the KV cache and "
+            "the cached states are the same either way)",
+        ),
+        engine=EngineArgument("--prefill-output-rows"),
+    ),
+    ServeOption(
         "--allow-idle-sleep",
         "requests",
         dict(
