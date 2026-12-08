@@ -92,10 +92,20 @@ def replay(rep,f):
 cal={f:replay(0,f) for f in floors}
 eligible=[f for f in floors if f and cal[f]['replay']['worst_pct']>=-1]
 best=max(eligible,key=lambda f:cal[f]['replay']['pooled_pct']) if eligible else 0.
+
+def pruning(rep, floor):
+    cycles = [cycle for k in range(len(kinds)) for cycle in data[rep,k,8,floor]]
+    live_without_floor = [min(8, len(cycle['scores'])) for cycle in cycles]
+    live = [len(cycle['src']) for cycle in cycles]
+    cuts = [before - after for before, after in zip(live_without_floor, live)]
+    return dict(cycles=len(cycles), pruned_cycles=sum(cut > 0 for cut in cuts),
+                pruned_rows=sum(cuts), live_rows=sum(live), baseline_live_rows_same_tree=sum(live_without_floor))
+
 out=dict(floors=floors,calibration=cal,best_floor=best,heldout=replay(1,best),
          slopes_ms_per_live_row=dict(zip(kinds,slopes)),
          cost_ms={kind:{str(n):statistics.mean(x['wall'] for rep in (0,1) for x in data[rep,k,n,0]) for n in (1,2,3,8)} for k,kind in enumerate(kinds)},
          rank_hist_by_kind={kind:dict(Counter(r for x in data[1,k,8,0] for r in x['rank'])) for k,kind in enumerate(kinds)},
+         actual_pruning={rep:{f:pruning(rep,f) for f in floors} for rep in (0,1)},
          cycle_count=sum(len(xs) for xs in data.values()))
 out['passes_replay_gate']=(all(v>=0 for v in slopes) and out['heldout']['replay']['pooled_pct']>=5
                            and out['heldout']['replay']['worst_pct']>=-1

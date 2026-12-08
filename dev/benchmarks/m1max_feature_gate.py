@@ -52,7 +52,7 @@ def run_session(args, arm, index):
     labels = [bench.WARMUP, kind, *bench.HOLDOUTS, "long"]
     if arm in ("floor", "cap", "lane"):
         labels = [bench.WARMUP, kind]
-    if arm in ("default", "read"):
+    else:
         labels.extend(("alternate", "short", "idle"))
     record = {"arm": arm, "round": index + 1, "args": cmd, "rows": []}
     with session.log_path.open("xb") as log, (args.log_dir / f"{name}.jsonl").open("x") as out:
@@ -78,9 +78,23 @@ def run_session(args, arm, index):
                 if not release["released"]:
                     raise RuntimeError("engine did not release its weights while idle")
                 label = bench.HOLDOUTS[0]
-                row = b1.measure(session, label, proc, request=request(args, label), verify_rows="auto")
+                original = next(row for row in record["rows"] if row["label"] == label)
+                body = request(args, label)
+                body["cache_salt"] += "-after-release"
+                row = b1.measure(session, label, proc, request=body, verify_rows="auto")
+                weights = session.http("/status")["weights"]
+                counts = row["feature_counts"]
+                row["checks"].update(
+                    restored=not weights["released"] and not weights["restoring"]
+                    and weights["restores"] == release["weights"]["restores"] + 1
+                    and weights["restore_failures"] == release["weights"]["restore_failures"],
+                    same_output=all(row[key] == original[key] for key in ("content", "reasoning", "finish")),
+                    cpu_restored=counts["cpu_input_calls"] > 0 and counts["cpu_input_rows"] > 0,
+                    ane_restored=counts["shared_expert_ane_evaluations"] > 0 and counts["shared_expert_ane_reruns"] == 0,
+                )
                 record["restored_request"] = row
                 record["release"] = release
+                record["restored_weights"] = weights
                 out.write(json.dumps(bench.tilde(row), ensure_ascii=False) + "\n")
                 if not all(row["checks"].values()):
                     raise RuntimeError(f"{name} restoration: {row['checks']}")

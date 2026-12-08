@@ -68,21 +68,17 @@ void Qwen4CpuInputs::release() {
   std::vector<float>().swap(output_);
 }
 
-bool Qwen4CpuInputs::restore(const metal::AllocationAdmission &admit) {
+bool Qwen4CpuInputs::restore(const metal::AllocationAdmission &) {
   if (!released()) return true;
   try {
-    // The governor already counts these host bytes for the life of this
-    // engine; admitting them twice would falsely exhaust its Metal budget.
-    const auto allocation = admit(0, [&] {
-      if (!headroom_(budgetBytes_))
-        throw metal::MetalAllocationError("CPU input projections exceed host headroom",
-                                          metal::AllocationFailure::HostPressure);
-      input_.resize(size_t{ops::CpuInputProjection::maxRows} * inputSize_);
-      output_.resize(size_t{ops::CpuInputProjection::maxRows} * outputSize_);
-      for (const auto *p : sources_) weights_.emplace(p, ops::CpuInputProjection::prepare(*p));
-    });
-    if (!allocation)
-      throw metal::MetalAllocationError("could not restore CPU input projection weights", allocation.failure);
+    // The governor reserves the host copies for this engine's lifetime.
+    // Restoring them allocates host memory only. Check current host headroom.
+    if (!headroom_(budgetBytes_))
+      throw metal::MetalAllocationError("CPU input projections exceed host headroom",
+                                        metal::AllocationFailure::HostPressure);
+    input_.resize(size_t{ops::CpuInputProjection::maxRows} * inputSize_);
+    output_.resize(size_t{ops::CpuInputProjection::maxRows} * outputSize_);
+    for (const auto *p : sources_) weights_.emplace(p, ops::CpuInputProjection::prepare(*p));
   } catch (const std::bad_alloc &) {
     release();
     throw metal::MetalAllocationError("could not allocate CPU input projection weights",
