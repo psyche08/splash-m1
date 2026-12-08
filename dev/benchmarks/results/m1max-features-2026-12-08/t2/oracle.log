@@ -1,0 +1,13 @@
+2026-12-08 11:27:42.545 model-runtime-oracle[28035:36394215] Metal GPU Validation Enabled
+ane_ffn_outcome=unsupported the target's FFN layers are not all dense
+ane_ffn_context=1048576 no_ane_context=1048576 checks_context=58048
+decode_policy temperature=0 floor=0 grid=8 without_cap=8 live=8 live_without_floor=8 retained=7
+decode_policy temperature=0.8 floor=0 grid=8 without_cap=8 live=8 live_without_floor=8 retained=2
+decode_policy temperature=0 floor=1 grid=8 without_cap=8 live=1 live_without_floor=8 retained=1
+decode_policy temperature=0.8 floor=1 grid=8 without_cap=8 live=1 live_without_floor=8 retained=1
+decode_policy temperature=0 floor=0 grid=8 without_cap=8 live=8 live_without_floor=8 retained=7
+decode_policy temperature=0.8 floor=0 grid=8 without_cap=8 live=8 live_without_floor=8 retained=2
+decode_policy temperature=0 floor=1 grid=8 without_cap=8 live=1 live_without_floor=8 retained=1
+decode_policy temperature=0.8 floor=1 grid=8 without_cap=8 live=1 live_without_floor=8 retained=1
+PASS model-runtime-oracle scope=decode-policy-only supported=1
+MTL_SHADER_VALIDATION=1 build/engine-tests/model-runtime-oracle  "$bundle"   7.38s user 10.86s system 61% cpu 29.713 total

@@ -11,6 +11,12 @@ retained rows, 4.93 to 5.59 ms (oracle); the PLE wait, 1.42 to 1.56; the layer
 break, 0.82 (8 pairs). The pickup spin: blocking there was measured slower, as
 the runner wakes slowly; static splits joined with slack need no such spin.
 
+## December 8 independent feature measurements
+
+With adaptive decode, computing only consumed final-layer rows saved **88 / 240 ms** on the 3.76k / 8k prefill workloads. With read rows and per-layer decode buffers held fixed, shared-expert ANE execution saved **82 / 198 ms** and CPU input projection saved **105 / 218 ms** against their respective paired controls. CPU service measurements reversed the sign of the burst-probe forecast; the CPU option reserves roughly 3.6 GiB of host memory. On the 8k arithmetic prompt, CPU and ANE both answered 42, with zero of eight answers matching the baseline text exactly for each. ANE slowed down in one of eight rounds. The combined run verified in-process weight restoration.
+
+Across seven equally weighted decode prompt classes, served TPS changed by +1.51% with cap8, +3.32% with probability floor 0.1, and +5.21% with per-lane breaks. The adaptive policy can change cycles and outputs. The separate fixed-grid replay selected 0.025, removed no rows in the seven classes, and measured −0.28% held-out pooled TPS against a +5% gate. [Paired PPS, TTFT, output equality, load and rollout guidance](results/m1max-features-2026-12-08/README.md)
+
 ## December 8 review and next experiment
 
 The original sequence stopped at B1 under section 3.8. The next comparison isolates final-layer read rows (P1a) with the usual per-layer decode breaks. Section 3.6 retains the December 7 forecasts. The eight serving pairs below used one build, fixed verification width (`all`) and GPU-only MoE prefill. The formal comparison switched P1a and T1a together. [Serving report and paired measurements](results/m1max-b1-2026-12-08/README.md)

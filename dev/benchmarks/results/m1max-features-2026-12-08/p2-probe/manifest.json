@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "probe_files": {
+    "p2-oracle.log": "ef80aea3171300eaed99de292197f7628e3d94d93b314e350fc455ce06d0c50c",
+    "alone-12544-192.csv": "f2642052111cb65fe90c215c2ee8102b05973171d3390bcf684030f194bfbd8f",
+    "alone-12544-256.csv": "3201d863bb96c2297dddaef84cd1af3905f1ee23b07f9aeb19456b087e1c7da0",
+    "alone-12544-320.csv": "ac56fb1db73be7d081ef1829cacdebfe4cb9fc12df82b0d01284f45f64aeed74",
+    "alone-9216-192.csv": "b93ca6e60c29a705e6fc82e0b691f8340f22e82525fc2a16a86affbee1b5609e",
+    "alone-9216-256.csv": "bd089ba1990ad245e68ef3dabe190a1b7beb09b3b240025f359c1ca226dde7e3",
+    "alone-9216-320.csv": "632782dd853a97898ffada77ff636b1c2b0efa8698419efcddd757802481ed64",
+    "beside-12544-192.csv": "f2018619113ad21c76b78259de6f7f1fd208e7aae19ea75cdec07ac6593ac45a",
+    "beside-12544-256.csv": "c6dc7b471dab04d3597e9c6bff3fa81a184f3457fb5b9d204c3ed4a1f1e76959",
+    "beside-12544-320.csv": "e9b944043623f1ed15c34a605a4d87b2fa9f1f317d03bf810561580c01086161",
+    "beside-9216-192.csv": "6c79de8d58b92e444ebaa5703217675bdb6f52ddde240517c18e6497574870cf",
+    "beside-9216-256.csv": "9c8dda548eda09421d57d74514f5e643c7827a660a05e01cec65aa19fb215626",
+    "beside-9216-320.csv": "6389c57b76b4859758f1c78d077a8c2c316290485fc861bff7e6e0d26dc266fb",
+    "gpu-12544.jsonl": "fc2c8e894c39e1391515325839e9704438b80f4a61db915c3805aa4d6e169dd2",
+    "gpu-9216.jsonl": "d3b518adefd0b71efaf78cc04a4f549c2055d67ac196d168613e14854fe9ecaf"
+  },
+  "numeric_reference": {
+    "dev/tests/engine/gguf_projection_test.mm": "c3b7fad8e44c78dacde9231eaeca7c3894c2719a3e963f901487f0a8386b81fd",
+    "runtime/ops/CpuInputProjection.cpp": "dea18ce96ba9fcf66156ecfafa9e34cde8f3ea10cfbcc00ab5506262e26d6eb4",
+    "runtime/ops/CpuInputProjection.hpp": "3af6c6cf40ac177bfd2b50af4b83ff7e7f0fb2fe24753665211450b68e748aaf",
+    "build/engine-tests/gguf-projection": "080570746134c0a5a397477fadeab9b2ecdc94dfb3b59599bbe34ea573a79912",
+    "build/engine-tests/production-and-test.metallib": "168050b257a357356321cd2aade485830d578df0a9a376adce8cab2baf4a19e5"
+  },
+  "archive_sha256": "89bf1f1b36e604a4ef2b600780739c4f8cda2b698a26658967366a19b76d862c",
+  "result_sha256": "6893af630557ae53e47d2b0f59591b2f65bc1fddaeceba9c69a6e4bee18afa7f"
+}

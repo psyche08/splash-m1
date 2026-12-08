@@ -1,0 +1,118 @@
+{
+ "unit_test_source": "356efc4b",
+ "post_fix_source": "0f22faa7",
+ "identities": {
+  "identity.log": {
+   "build_id": "src-73768e92431f7005c0af47aadd5f418c314dde081d24d91f3884c81f06ea86d1",
+   "verified": true
+  },
+  "identity-restored-build.log": {
+   "build_id": "src-81ab2a7f12e0900e502a65341294af6e30190e1bfbcf55f994fad803ea6eeb3c",
+   "verified": true
+  }
+ },
+ "post_fix_binary_sha256": {
+  "build/splash": "36ced516fbf2fc1adfdeead821f0ca74822fbd14ec2c2ad4de3fb8777fee5011",
+  "build/splash.metallib": "acd6ca44116bd6632e003db8020f38428d34ac42b062103013afe206d27f1519",
+  "build/engine/build-identity.json": "865ad36dfed3035df2910651dda13e982a4173d19f0ca35c6ffb49e4b4363973",
+  "build/engine-tests/gguf-projection": "080570746134c0a5a397477fadeab9b2ecdc94dfb3b59599bbe34ea573a79912",
+  "build/engine-tests/model-runtime-oracle": "01ece4af014a7480c6e7a46f92d88d62abc60880287d080c10c4d509aae9ab70",
+  "build/engine-tests/runtime-resources": "9e79fab2d8ba4799cdb44f46011609bbe25806d5d6e0706d705b9bfe98681073"
+ },
+ "tests": {
+  "runtime-status.log": {
+   "sha256": "501542022587854ef15650a24e317be415efa12d2d8d1342df68acfa586c590b",
+   "outcome": "runtime status tests passed",
+   "checks": []
+  },
+  "native-arguments.log": {
+   "sha256": "a2e0604b5dd8c112c6c291e139766c9bf163103f5a0b65e58e68b2e1bb0108b1",
+   "outcome": "native arguments tests passed",
+   "checks": []
+  },
+  "memory-audit.log": {
+   "sha256": "b51991632911aa0ee13630be94bb1ba40ec7e038a9c110575fc02cab3aa47401",
+   "outcome": "elastic memory audit tests passed",
+   "checks": []
+  },
+  "memory-governor.log": {
+   "sha256": "606971f8e3e7f5fdd6b98db6b168c31f1a146c20d98d2e239b8a52ae5d760c07",
+   "outcome": "memory governor tests passed",
+   "checks": []
+  },
+  "t2-verify-budget.log": {
+   "sha256": "2e08ab262d2521b331b99f9a5b6e08c8b789bb726daaf1859ba474de33adc2b4",
+   "outcome": "verify_budget_test: PASS",
+   "checks": []
+  },
+  "p2-oracle.log": {
+   "sha256": "ef80aea3171300eaed99de292197f7628e3d94d93b314e350fc455ce06d0c50c",
+   "outcome": "gguf-projection: PASS",
+   "checks": [
+    "CPU input projection, affine half rounding, segmented output, MMA reference and fallback ok"
+   ]
+  },
+  "runtime-resources-final.log": {
+   "sha256": "d8bea0f7c6028d12323b50d107b0d8020484f33b618614c9a7bebfb916002533",
+   "outcome": "runtime resources tests passed",
+   "checks": []
+  },
+  "read-rows-final.log": {
+   "sha256": "8e0d81420b5d0f17143ad26f0041cdc3a106819b689d3c436dd862425f9559ea",
+   "outcome": "PASS model-runtime-oracle scope=read-rows-only model=omlx/Qwen4-35B-A3B-oQ4e-mtp-dccbbf48",
+   "checks": [
+    "read_rows_match_every_row=PASS takes=1 read_commands=11 whole_commands=2 hidden_max_abs=0 kl=0"
+   ]
+  },
+  "decode-policy-final.log": {
+   "sha256": "1790feab6d8860fa4b63ac4f1a3a10c318f267c11807fb67c559c7a464914181",
+   "outcome": "PASS model-runtime-oracle scope=decode-policy-only supported=1",
+   "checks": [
+    "decode_policy temperature=0 floor=0 grid=8 without_cap=8 live=8 live_without_floor=8 retained=7",
+    "decode_policy temperature=0.8 floor=0 grid=8 without_cap=8 live=8 live_without_floor=8 retained=2",
+    "decode_policy temperature=0 floor=1 grid=8 without_cap=8 live=1 live_without_floor=8 retained=1",
+    "decode_policy temperature=0.8 floor=1 grid=8 without_cap=8 live=1 live_without_floor=8 retained=1",
+    "decode_policy temperature=0 floor=0 grid=8 without_cap=8 live=8 live_without_floor=8 retained=7",
+    "decode_policy temperature=0.8 floor=0 grid=8 without_cap=8 live=8 live_without_floor=8 retained=2",
+    "decode_policy temperature=0 floor=1 grid=8 without_cap=8 live=1 live_without_floor=8 retained=1",
+    "decode_policy temperature=0.8 floor=1 grid=8 without_cap=8 live=1 live_without_floor=8 retained=1"
+   ]
+  },
+  "python-final.log": {
+   "sha256": "4abbe02709e0a427c011375b73afbe4db864263faefaa42fb1aef6f06775ed2b",
+   "outcome": "OK",
+   "checks": [
+    "Ran 18 tests in 3.710s"
+   ]
+  }
+ },
+ "omlx_before": {
+  "timestamp": "2026-12-08T11:22:00.395674+08:00",
+  "pid": 34113,
+  "default_model": "Qwen4-35B-A3B-oQ4e-mtp",
+  "loaded_models": [],
+  "active": 0,
+  "waiting": 0,
+  "settings_sha256": "3b8df002cfbc0338298a445a25d64223784cafb386373ebdf886ca7981fc006a",
+  "model_settings_sha256": "3663919b1ac3c2cadc6623719df0f3e9ebd1829a321b88ae2998d1decf508522"
+ },
+ "omlx_after": {
+  "timestamp": "2026-12-08T12:29:20.367909+08:00",
+  "pid": 34113,
+  "default_model": "Qwen4-35B-A3B-oQ4e-mtp",
+  "loaded_models": [],
+  "active": 0,
+  "waiting": 0,
+  "settings_sha256": "3b8df002cfbc0338298a445a25d64223784cafb386373ebdf886ca7981fc006a",
+  "model_settings_sha256": "3663919b1ac3c2cadc6623719df0f3e9ebd1829a321b88ae2998d1decf508522"
+ },
+ "omlx_fields_equal": {
+  "active": true,
+  "settings_sha256": true,
+  "default_model": true,
+  "model_settings_sha256": true,
+  "pid": true,
+  "waiting": true,
+  "loaded_models": true
+ }
+}

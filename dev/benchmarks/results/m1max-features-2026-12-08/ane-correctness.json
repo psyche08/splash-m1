@@ -1,0 +1,175 @@
+{
+  "schema": "splash-qwen4-shared-expert-ane-correctness/1",
+  "date": "2026-12-08",
+  "device": {
+    "name": "Apple M1 Max",
+    "gpu_family": 7,
+    "gpu_cores": 32,
+    "macos": "27.2.1",
+    "os_build": "26B131"
+  },
+  "provenance": {
+    "model": "Qwen4-35B-A3B-oQ4e-MTP",
+    "workspace_base_commit": "697ac1d5cfc82992f88bb3ec1187849844529b14",
+    "oracle_build_id": "src-73768e92431f7005c0af47aadd5f418c314dde081d24d91f3884c81f06ea86d1",
+    "binary_and_model_manifest_sha256": {
+      "model-runtime-oracle": "f2458bad135d9418e8d1c5d1db1a5519874d73e3081abc43bbf8006d7348938b",
+      "moe-shared-ane-benchmark": "019b524db660a427ade798407f8fefa95e95d734266c92ba7a86efe9c08111d2",
+      "splash.metallib": "acd6ca44116bd6632e003db8020f38428d34ac42b062103013afe206d27f1519",
+      "model.json": "1aac9da1f75fd2f2920496d299df09e4d855231a0e829ce26d8ebe3a600dab4d"
+    },
+    "local_evidence_directory": "build/feature-gate-20261208/ane/run.hZeRup",
+    "raw_evidence_sha256": {
+      "poison.log": "6e33d557bc4a5d4ff626d1759b7a8c9ea0d171ae9df9ca45a4706f70f7072dc0",
+      "failure.log": "76dafdf2620019a631e7d643fd716208228d0d0223ef60145cf21185d516e078",
+      "capture.log": "d8b691c4c764fc05d9237c16eecd4eb043efa7bc847836758fbb58e0f18ae66e",
+      "numeric.log": "5e1709d7a6c769e3da95ac8b6380fdf00982bd971ce4064ff8a8b191abd7dceb",
+      "scaled-gate.json": "9800d0fdc10576d877dd40336a9739e3cddc7428f432c09bbc11e38155763fba"
+    }
+  },
+  "production_oracle": {
+    "weights": "original",
+    "kv_format": "int8",
+    "dense_ane_ffn_share": 0,
+    "prefill_output_rows": "read",
+    "prefill_tokens": 1024,
+    "next_token_kl_max": 0.0012,
+    "replay_comparison": [
+      "full vocabulary logits",
+      "KV page components",
+      "current recurrent and convolution cell",
+      "live draft context window",
+      "draft KV rings",
+      "emitted tokens"
+    ],
+    "faults_in_layer_0_evaluation": 2,
+    "idle_release_and_restore_before_first_evaluation": true,
+    "cases": [
+      {
+        "fault": "poison",
+        "evaluations_before_fault": 39,
+        "next_token_kl_gpu_to_ane": 2.70251e-07,
+        "gpu_replays": 1,
+        "retirement_reason": "invalid pack, tile count or output",
+        "replay_and_following_gpu_prefill_bitwise_match": true
+      },
+      {
+        "fault": "failure",
+        "evaluations_before_fault": 39,
+        "next_token_kl_gpu_to_ane": 2.70251e-07,
+        "gpu_replays": 1,
+        "retirement_reason": "an evaluation failed",
+        "replay_and_following_gpu_prefill_bitwise_match": true
+      }
+    ]
+  },
+  "numeric_gate": {
+    "pass": true,
+    "projection_format": "af8g128",
+    "accumulator_reference": "FP64 with the FP16-rounded weights; exact SiLU",
+    "ane_program": "tanh SiLU, per-token power-of-two RMS scale, up gain 16",
+    "projection_hidden": 2048,
+    "projection_intermediate": 512,
+    "rows_per_case": 2048,
+    "spaced_rows_checked_in_fp64": 256,
+    "inputs": {
+      "S1": "uniform [-1, 1]",
+      "S2": "Gaussian, unit RMS per row",
+      "S3": "S2 / 16",
+      "S4": "S2 * 16",
+      "S5": "real layer FFN input from the GPU prefill capture"
+    },
+    "thresholds": {
+      "S1_S2_S3_S5": {
+        "nonfinite_max": 0,
+        "rel_rms_ane_vs_ref_max": "max(2 * rel_rms_gpu_vs_ref, 0.005)",
+        "rel_rms_ane_vs_gpu_max": 0.01,
+        "worst_row_rel_rms_max": 0.05,
+        "block_rel_rms_max": 0.002
+      },
+      "S4": {
+        "nonfinite_max": 0
+      }
+    },
+    "columns": [
+      "layer",
+      "inputs",
+      "rel_rms_ane_vs_gpu",
+      "rel_rms_ane_vs_ref",
+      "rel_rms_gpu_vs_ref",
+      "worst_row_rel_rms",
+      "max_abs_diff",
+      "block_rel_rms",
+      "nonfinite",
+      "pass"
+    ],
+    "cases": [
+      [0, "S1", 0.0038613029, 0.00193068505, 0.00340732306, 0.00750979412, 0.03125, 0.000230439183, 0, true],
+      [0, "S2", 0.00379425532, 0.00189440861, 0.00343685119, 0.00781609262, 0.0625, 0.000446177466, 0, true],
+      [0, "S3", 0.00373992826, 0.00191515609, 0.00331039743, 0.00589744546, 0.00012588501, 2.14403672e-05, 0, true],
+      [0, "S4", 0.00351711509, 0.00173749839, 0.00312114385, 0.00648946707, 16, 0.00312999978, 0, true],
+      [0, "S5", 0.00359716462, 0.00271165975, 0.00209159795, 0.00494256318, 0.015625, 0.000923167266, 0, true],
+      [20, "S1", 0.00389374236, 0.00193235197, 0.00343778506, 0.00605886003, 0.015625, 0.000303059142, 0, true],
+      [20, "S2", 0.00391721486, 0.00192743988, 0.00343747976, 0.00612655042, 0.03125, 0.000574626766, 0, true],
+      [20, "S3", 0.00371752967, 0.0018479552, 0.00330839233, 0.00514931017, 6.10351562e-05, 2.92337255e-05, 0, true],
+      [20, "S4", 0.00366296149, 0.00176515471, 0.00328673715, 0.00585988045, 8, 0.00338198791, 0, true],
+      [20, "S5", 0.00409889128, 0.00255168013, 0.00328078962, 0.00672042889, 0.015625, 0.000113268855, 0, true],
+      [39, "S1", 0.00395946643, 0.00191342984, 0.00347815543, 0.00718172288, 0.03125, 0.000452107252, 0, true],
+      [39, "S2", 0.00389505162, 0.00186088298, 0.00341359767, 0.00665386955, 0.0625, 0.000856665957, 0, true],
+      [39, "S3", 0.00374989807, 0.00182015276, 0.00333303126, 0.00574588856, 0.000122070312, 4.09358576e-05, 0, true],
+      [39, "S4", 0.00369167502, 0.00175063832, 0.00328157299, 0.00616152061, 16, 0.00359298223, 0, true],
+      [39, "S5", 0.00409628168, 0.00183744678, 0.00372943876, 0.00607348602, 0.25, 0.00166151676, 0, true]
+    ]
+  },
+  "capture": {
+    "source": "model-runtime-oracle --shared-expert-inputs, one full prefill of the repeated chat fixture",
+    "shape_per_layer": [
+      2048,
+      2048
+    ],
+    "dtype": "BF16",
+    "layers": 40,
+    "sha256_by_layer_0_to_39": [
+      "6db6b0a074ac9c9f84730e98e5dfca6bb667ede2546265299ebba380dafbc072",
+      "3677ba07ff10d86c7c8e876858380e56c0a0a7ef83688608c217de36f36dcfc4",
+      "6490771d6b5dd896c30556957da2c7741c9090e1d4719f93dede81181c966981",
+      "323400f0494250abc20ceab4f356126deb90d03f098aa04d6f6ecde240816695",
+      "a12be29288bd10a95acba5c55264ec804cd066ac47f62df3ef0c3d7e2c5fa88b",
+      "7f3579b8a2c362ec310c2afa06b0b05649375a6c88764869ae247ebe5b556595",
+      "fe531ee98992e32f7c34c67419632906ea5b5dab23a74fc0c1687b7de9566cc3",
+      "e6fd0b46daf093422c62db4e369e17488c94b7d53b9c3f3229127e6c47865c99",
+      "1f20bb46331cdd533f4ad9faee2a1ca4abd25060f3e57b7b6c87350699be183c",
+      "9e99873285170787624532822a8afde5c4ca0748eb7b390f3742acc83798aca7",
+      "e38d32f861e08c9a773ac7368744ad10d9faf23b04e49cef57a6574d00b3fbdb",
+      "62127e155a366cec1bd1e9cc072a74bddff8d6f5240bb4bdadad908b06d5638c",
+      "d24f6d01cfa994b581d2acdba573f170391cb2127fcdad682364de532c312bac",
+      "fe5ab2100f81fffe60368608b46788b67c1c5d1667a1f3dc96410106260543c3",
+      "ecc1338f7a8a838b22e6e5185c13e6b14b4749d5c8c5f953875fc82a55ba13b4",
+      "0f184a3d7ded02699599a81674746e3cb96c432b21c4cb83e7bd9a7c4a016de5",
+      "487fe35e088c25ed5d59a1d683a3d4ee63a4fa78fa155d2379793c3fa460f1e9",
+      "7a37f7f8d96b0b318b60a3c3d30759534fb103a97ffb6d9055ac00cec16358d0",
+      "3562e4999876a9de9b638d86d6a1e5c36da1ba11739411c0362f1344fc4f3168",
+      "43333e4e7015954c840571dcafb170c92d36778b98d21d20f1cbf4dd4f09ed62",
+      "0bf17f06d5071699e89f304e10178ddd61aee241b734bb072007d5d78f8dd2c4",
+      "12ce40bfe3f144d0de1fb5b021417584b0af25459c630a865ee58c2fec9f66fc",
+      "4135b85efc18a14a0ec57ac76f90afc0864ad990fa7da1314d7b53602dcb8866",
+      "e86c13bb744d78671d418916c6c1b6b70b012c23b874e7415945b1c2aeaa333e",
+      "20248d946ad2e3f26372060f2d03c054ff34cd41fcd15c87b33c86990815f0ba",
+      "aa572ee8c2db22107ffb2bbf93db2ce9c86ddbfc22a7789ed59a215e737e2c22",
+      "4c3cd6a91570f05d34f302a4d493e0a5e5574d541d3e5c92121333d2d12a1cef",
+      "b8e8cf0d6341115e56c142347fc1de0686e63e6da8059256603c38850ff79cf3",
+      "137c261ee9bb5407076e7d272efbf0efa506c1e0ac8cf1a69ab3910d0c46fb16",
+      "937d185d92786dbc9616918c32410fc6b9ad57a8c1a68fb5c6316eb2a5dd1649",
+      "bf691c0edfa7d0548af6a8bd41f44d9914deb2c361d5a1d420d0fb34649a323c",
+      "f35ec99d93fd108a0f3b02968430d02487f4d1d78d755cc4094647dad1676612",
+      "f986fd13584857455789031733158caf28a70aa1839887948212210866ac644d",
+      "a0610b0df209b3b564b0429168494e57f9c10426e022f32c70301beb84b63059",
+      "4d05df4566f9c17499551000a3a8109ca425d96392e67132f6ca8cfa37eaf3e7",
+      "0d577f5f8deb5acd7e2253c5ac677abea61274924167cfa9f5e42410d9af0a42",
+      "cb8efb9a4f64d8a3e08d5df5a4f132c0c7ec6697c395083959afed35ea063763",
+      "c2cbad7fcfc486574ffc82506d1a69445f82a701644685f4439f86933c147f03",
+      "74496cf5dd29a4ecf57af3fd568c6ad8179b879c25a02c6983894c18fae6663d",
+      "6e989da2670162cddf2a142811dfc4c739671a5ec6aa794ea1b06adcb1541fa6"
+    ]
+  }
+}

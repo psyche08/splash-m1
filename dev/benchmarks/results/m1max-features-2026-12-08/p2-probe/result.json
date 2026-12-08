@@ -1,0 +1,795 @@
+{
+  "units": "CPU and GPU ms; overlap and slowdown are ratios",
+  "warmups": 3,
+  "trials": 30,
+  "projected_model": "R6 per-class normalized tile cost; multiply GPU prefix by measured beside/alone command time ratio; max(GPU prefix, CPU burst incl pickup+conversion + 1ms slack), +0.2ms boundary. 8008 leaves final 8-row step on GPU. Nonpositive predicted gains require positive actual savings.",
+  "veclib_threads": 2,
+  "gpu_shape": "AF8G64 default MMA policy, R=2048 K=2048; GDN 8192+4096+256 padded, attention 8192+512+512",
+  "measurement": "GPU command medians during 30 bursts include sleeping gaps. GDN burst multiplication uses 12544 columns as in original design, including its padded output. Full-overlap and straddling CPU bursts all retained.",
+  "provenance": {
+    "gguf-projection-benchmark": "0a26d15076c7c921e99a94bdd1ec50b74ef4a59f3446a44607ea56cae8833580",
+    "splash.metallib": "332e2b2b24321fb6df69529c7f44bcf42449454a190b87112a6a9a33c5cf9ce0",
+    "cpu_projection_bursts": "e13648087a2d4f2501a521ce2a8cc7939df054a89eb4c3982d6a37d595467cf5",
+    "prefill-budget.json": "3bf8224b3ef80121f905ae10c7edae55128a224b8564ee270f8c50d7278367bd",
+    "bursts.py": "6c31621a5621d16fcc786f26cf155f876972a8d4f66bd436a2b07c3974f3f93d",
+    "cpu_projection_bursts.c": "080bd0396e7b26f9e5237cac25a33dc94d9531a2f0e7b00e9ae4e4cb2a6c1011"
+  },
+  "cpu": {
+    "alone/12544/192": {
+      "pickup": {
+        "n": 30,
+        "median": 10.046167,
+        "p90": 10.0605,
+        "minimum": 0.591416,
+        "maximum": 10.070375
+      },
+      "pack": {
+        "n": 30,
+        "median": 0.0868335,
+        "p90": 0.098084,
+        "minimum": 0.045084,
+        "maximum": 0.109958
+      },
+      "gemm": {
+        "n": 30,
+        "median": 14.1707085,
+        "p90": 15.880042,
+        "minimum": 8.029625,
+        "maximum": 18.519042
+      },
+      "round_store": {
+        "n": 30,
+        "median": 0.6022080000000001,
+        "p90": 0.622292,
+        "minimum": 0.254333,
+        "maximum": 0.718625
+      },
+      "total": {
+        "n": 30,
+        "median": 24.566979,
+        "p90": 26.610416,
+        "minimum": 12.387083,
+        "maximum": 29.160125
+      }
+    },
+    "alone/12544/320": {
+      "pickup": {
+        "n": 30,
+        "median": 10.030687499999999,
+        "p90": 10.049375,
+        "minimum": 0.515667,
+        "maximum": 10.05875
+      },
+      "pack": {
+        "n": 30,
+        "median": 0.10789599999999999,
+        "p90": 0.148083,
+        "minimum": 0.056959,
+        "maximum": 0.164833
+      },
+      "gemm": {
+        "n": 30,
+        "median": 13.875208,
+        "p90": 16.036916,
+        "minimum": 9.367875,
+        "maximum": 18.147209
+      },
+      "round_store": {
+        "n": 30,
+        "median": 0.5604165000000001,
+        "p90": 0.930292,
+        "minimum": 0.388375,
+        "maximum": 1.175333
+      },
+      "total": {
+        "n": 30,
+        "median": 24.0292915,
+        "p90": 26.759375,
+        "minimum": 12.623708,
+        "maximum": 29.212542
+      }
+    },
+    "alone/12544/256": {
+      "pickup": {
+        "n": 30,
+        "median": 10.0471875,
+        "p90": 10.068833,
+        "minimum": 0.468334,
+        "maximum": 10.083625
+      },
+      "pack": {
+        "n": 30,
+        "median": 0.107792,
+        "p90": 0.124833,
+        "minimum": 0.050083,
+        "maximum": 0.1615
+      },
+      "gemm": {
+        "n": 30,
+        "median": 15.411812000000001,
+        "p90": 16.746458,
+        "minimum": 10.485083,
+        "maximum": 16.939791
+      },
+      "round_store": {
+        "n": 30,
+        "median": 0.7179165000000001,
+        "p90": 0.85425,
+        "minimum": 0.413,
+        "maximum": 0.930458
+      },
+      "total": {
+        "n": 30,
+        "median": 26.058395500000003,
+        "p90": 27.642208,
+        "minimum": 16.41225,
+        "maximum": 27.940459
+      }
+    },
+    "beside/12544/320": {
+      "pickup": {
+        "n": 30,
+        "median": 10.0371045,
+        "p90": 10.04575,
+        "minimum": 2.736375,
+        "maximum": 10.06525
+      },
+      "pack": {
+        "n": 30,
+        "median": 0.116521,
+        "p90": 0.129,
+        "minimum": 0.079208,
+        "maximum": 0.358959
+      },
+      "gemm": {
+        "n": 30,
+        "median": 14.634666,
+        "p90": 15.337959,
+        "minimum": 13.115167,
+        "maximum": 15.881666
+      },
+      "round_store": {
+        "n": 30,
+        "median": 0.6904375,
+        "p90": 0.702833,
+        "minimum": 0.606291,
+        "maximum": 2.287542
+      },
+      "total": {
+        "n": 30,
+        "median": 25.4807705,
+        "p90": 26.22175,
+        "minimum": 17.9935,
+        "maximum": 26.783667
+      }
+    },
+    "beside/12544/256": {
+      "pickup": {
+        "n": 30,
+        "median": 10.0392085,
+        "p90": 10.054791,
+        "minimum": 0.06125,
+        "maximum": 10.0645
+      },
+      "pack": {
+        "n": 30,
+        "median": 0.1038125,
+        "p90": 0.119167,
+        "minimum": 0.052416,
+        "maximum": 0.139709
+      },
+      "gemm": {
+        "n": 30,
+        "median": 13.868437499999999,
+        "p90": 15.453541,
+        "minimum": 11.044292,
+        "maximum": 19.422958
+      },
+      "round_store": {
+        "n": 30,
+        "median": 0.6094999999999999,
+        "p90": 0.634625,
+        "minimum": 0.479042,
+        "maximum": 0.73525
+      },
+      "total": {
+        "n": 30,
+        "median": 24.5385415,
+        "p90": 26.159542,
+        "minimum": 13.907,
+        "maximum": 30.257291
+      }
+    },
+    "beside/12544/192": {
+      "pickup": {
+        "n": 30,
+        "median": 10.04875,
+        "p90": 11.6305,
+        "minimum": 5.377584,
+        "maximum": 27.767875
+      },
+      "pack": {
+        "n": 30,
+        "median": 0.10722899999999999,
+        "p90": 0.149959,
+        "minimum": 0.060125,
+        "maximum": 0.302125
+      },
+      "gemm": {
+        "n": 30,
+        "median": 16.534459,
+        "p90": 19.155875,
+        "minimum": 11.1325,
+        "maximum": 21.583292
+      },
+      "round_store": {
+        "n": 30,
+        "median": 0.4705,
+        "p90": 0.525291,
+        "minimum": 0.242458,
+        "maximum": 0.5605
+      },
+      "total": {
+        "n": 30,
+        "median": 27.339000499999997,
+        "p90": 31.587375,
+        "minimum": 19.02875,
+        "maximum": 40.305167
+      }
+    },
+    "alone/9216/320": {
+      "pickup": {
+        "n": 30,
+        "median": 10.040645999999999,
+        "p90": 10.06575,
+        "minimum": 2.071917,
+        "maximum": 10.077875
+      },
+      "pack": {
+        "n": 30,
+        "median": 0.14625,
+        "p90": 0.159292,
+        "minimum": 0.051292,
+        "maximum": 0.18225
+      },
+      "gemm": {
+        "n": 30,
+        "median": 13.362896,
+        "p90": 14.750125,
+        "minimum": 6.569834,
+        "maximum": 15.17375
+      },
+      "round_store": {
+        "n": 30,
+        "median": 0.6123959999999999,
+        "p90": 0.720291,
+        "minimum": 0.253584,
+        "maximum": 0.763458
+      },
+      "total": {
+        "n": 30,
+        "median": 22.984333499999998,
+        "p90": 25.579667,
+        "minimum": 13.671542,
+        "maximum": 26.059
+      }
+    },
+    "alone/9216/192": {
+      "pickup": {
+        "n": 30,
+        "median": 10.0548955,
+        "p90": 10.083667,
+        "minimum": 1.223917,
+        "maximum": 23.350709
+      },
+      "pack": {
+        "n": 30,
+        "median": 0.09725,
+        "p90": 0.402542,
+        "minimum": 0.077708,
+        "maximum": 0.629083
+      },
+      "gemm": {
+        "n": 30,
+        "median": 13.206208,
+        "p90": 16.524083,
+        "minimum": 7.612666,
+        "maximum": 23.703542
+      },
+      "round_store": {
+        "n": 30,
+        "median": 0.4138545,
+        "p90": 0.453834,
+        "minimum": 0.32325,
+        "maximum": 0.540959
+      },
+      "total": {
+        "n": 30,
+        "median": 23.734416500000002,
+        "p90": 28.87375,
+        "minimum": 13.505917,
+        "maximum": 35.750667
+      }
+    },
+    "alone/9216/256": {
+      "pickup": {
+        "n": 30,
+        "median": 10.0525835,
+        "p90": 10.072166,
+        "minimum": 0.836541,
+        "maximum": 12.469541
+      },
+      "pack": {
+        "n": 30,
+        "median": 0.1221875,
+        "p90": 0.242208,
+        "minimum": 0.045625,
+        "maximum": 0.366625
+      },
+      "gemm": {
+        "n": 30,
+        "median": 14.211749999999999,
+        "p90": 19.146125,
+        "minimum": 7.32675,
+        "maximum": 23.428375
+      },
+      "round_store": {
+        "n": 30,
+        "median": 0.5258125,
+        "p90": 0.549542,
+        "minimum": 0.212917,
+        "maximum": 0.602292
+      },
+      "total": {
+        "n": 30,
+        "median": 24.266624999999998,
+        "p90": 30.055334,
+        "minimum": 12.231708,
+        "maximum": 34.383708
+      }
+    },
+    "beside/9216/192": {
+      "pickup": {
+        "n": 30,
+        "median": 10.03875,
+        "p90": 10.052334,
+        "minimum": 3.184333,
+        "maximum": 10.058292
+      },
+      "pack": {
+        "n": 30,
+        "median": 0.0763755,
+        "p90": 0.090125,
+        "minimum": 0.031834,
+        "maximum": 0.148125
+      },
+      "gemm": {
+        "n": 30,
+        "median": 6.610875,
+        "p90": 8.729083,
+        "minimum": 4.879125,
+        "maximum": 9.853834
+      },
+      "round_store": {
+        "n": 30,
+        "median": 0.25033299999999997,
+        "p90": 0.341,
+        "minimum": 0.151375,
+        "maximum": 0.4205
+      },
+      "total": {
+        "n": 30,
+        "median": 16.667396,
+        "p90": 19.140875,
+        "minimum": 9.45025,
+        "maximum": 20.057583
+      }
+    },
+    "beside/9216/320": {
+      "pickup": {
+        "n": 30,
+        "median": 10.043187,
+        "p90": 10.053583,
+        "minimum": 2.209958,
+        "maximum": 10.055167
+      },
+      "pack": {
+        "n": 30,
+        "median": 0.110063,
+        "p90": 0.115917,
+        "minimum": 0.054209,
+        "maximum": 0.130458
+      },
+      "gemm": {
+        "n": 30,
+        "median": 7.0194375,
+        "p90": 9.506333,
+        "minimum": 6.575541,
+        "maximum": 11.212458
+      },
+      "round_store": {
+        "n": 30,
+        "median": 0.2673125,
+        "p90": 0.499834,
+        "minimum": 0.252125,
+        "maximum": 0.599208
+      },
+      "total": {
+        "n": 30,
+        "median": 17.3699795,
+        "p90": 20.097625,
+        "minimum": 9.66725,
+        "maximum": 21.900792
+      }
+    },
+    "beside/9216/256": {
+      "pickup": {
+        "n": 30,
+        "median": 10.050021000000001,
+        "p90": 11.683333,
+        "minimum": 3.942583,
+        "maximum": 18.670792
+      },
+      "pack": {
+        "n": 30,
+        "median": 0.12375,
+        "p90": 0.199792,
+        "minimum": 0.10225,
+        "maximum": 1.578667
+      },
+      "gemm": {
+        "n": 30,
+        "median": 16.200812499999998,
+        "p90": 17.630292,
+        "minimum": 10.70725,
+        "maximum": 20.887291
+      },
+      "round_store": {
+        "n": 30,
+        "median": 0.4661875,
+        "p90": 0.551084,
+        "minimum": 0.397375,
+        "maximum": 0.562667
+      },
+      "total": {
+        "n": 30,
+        "median": 26.839813,
+        "p90": 29.802792,
+        "minimum": 15.694875,
+        "maximum": 32.854542
+      }
+    }
+  },
+  "gpu_command_ms": {
+    "alone/12544": {
+      "n": 12,
+      "median": 208.3789,
+      "p90": 208.5011,
+      "minimum": 208.3531,
+      "maximum": 208.5426
+    },
+    "beside/12544/320": {
+      "n": 8,
+      "median": 208.37290000000002,
+      "p90": 208.5301,
+      "minimum": 208.3469,
+      "maximum": 208.5301
+    },
+    "beside/12544/256": {
+      "n": 8,
+      "median": 208.38045,
+      "p90": 208.5158,
+      "minimum": 208.3565,
+      "maximum": 208.5158
+    },
+    "beside/12544/192": {
+      "n": 8,
+      "median": 208.38080000000002,
+      "p90": 208.5016,
+      "minimum": 208.3527,
+      "maximum": 208.5016
+    },
+    "alone/9216": {
+      "n": 12,
+      "median": 215.14305,
+      "p90": 215.2748,
+      "minimum": 215.0646,
+      "maximum": 215.2968
+    },
+    "beside/9216/192": {
+      "n": 6,
+      "median": 215.03125,
+      "p90": 215.2289,
+      "minimum": 215.0061,
+      "maximum": 215.2289
+    },
+    "beside/9216/320": {
+      "n": 6,
+      "median": 215.13925,
+      "p90": 215.4263,
+      "minimum": 215.0881,
+      "maximum": 215.4263
+    },
+    "beside/9216/256": {
+      "n": 8,
+      "median": 215.0575,
+      "p90": 215.354,
+      "minimum": 215.0143,
+      "maximum": 215.354
+    }
+  },
+  "coverage": {
+    "12544/320": {
+      "overlap": {
+        "n": 30,
+        "median": 1.0,
+        "p90": 1,
+        "minimum": 0.9536906159078579,
+        "maximum": 1
+      },
+      "fractions": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        0.9544550146658195,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        0.9536906159078579,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "median_gpu_slowdown": 0.9999712062977587,
+      "bursts_fully_inside": 28
+    },
+    "12544/256": {
+      "overlap": {
+        "n": 30,
+        "median": 1.0,
+        "p90": 1,
+        "minimum": 0.9561076011669322,
+        "maximum": 1
+      },
+      "fractions": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        0.9601250815841823,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        0.9561076011669322,
+        1,
+        1,
+        1,
+        1
+      ],
+      "median_gpu_slowdown": 1.000007438373079,
+      "bursts_fully_inside": 28
+    },
+    "12544/192": {
+      "overlap": {
+        "n": 30,
+        "median": 1.0,
+        "p90": 1,
+        "minimum": 0.5947163869199186,
+        "maximum": 1
+      },
+      "fractions": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        0.9531541847780621,
+        1,
+        1,
+        0.5947163869199186,
+        1,
+        1,
+        0.9696489092806615,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "median_gpu_slowdown": 1.00000911800571,
+      "bursts_fully_inside": 27
+    },
+    "9216/192": {
+      "overlap": {
+        "n": 30,
+        "median": 1.0,
+        "p90": 1,
+        "minimum": 0.8809852216748768,
+        "maximum": 1
+      },
+      "fractions": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        0.8809852216748768,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "median_gpu_slowdown": 0.9994803457513501,
+      "bursts_fully_inside": 29
+    },
+    "9216/320": {
+      "overlap": {
+        "n": 30,
+        "median": 1.0,
+        "p90": 1,
+        "minimum": 1,
+        "maximum": 1
+      },
+      "fractions": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "median_gpu_slowdown": 0.9999823373332303,
+      "bursts_fully_inside": 30
+    },
+    "9216/256": {
+      "overlap": {
+        "n": 30,
+        "median": 1.0,
+        "p90": 1,
+        "minimum": 0.550201176090632,
+        "maximum": 1
+      },
+      "fractions": [
+        1,
+        1,
+        0.9577364492254553,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        0.9561980499709972,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        0.550201176090632,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "median_gpu_slowdown": 0.9996023575941683,
+      "bursts_fully_inside": 27
+    }
+  },
+  "prediction": {
+    "3763": {
+      "median_predicted_ms": -1130.7243824615384,
+      "p90_predicted_ms": -1361.1702124615385,
+      "half_median_prediction_ms": -565.3621912307692,
+      "tested_gate_ms": 0
+    },
+    "8008": {
+      "median_predicted_ms": -2168.3272971538463,
+      "p90_predicted_ms": -2555.2927371538462,
+      "half_median_prediction_ms": -1084.1636485769232,
+      "tested_gate_ms": 0
+    }
+  }
+}
