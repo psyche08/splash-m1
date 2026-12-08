@@ -184,6 +184,12 @@ void testServerCommandLines(const char *path) {
       {"prefill_output_rows_all",
        [](NativeArguments &read) { read.prefillOutputRows = model::PrefillOutputRows::All; }},
       {"activations_auto", [](NativeArguments &read) { read.int8Activations = ops::Int8Activations::On; }},
+      {"qwen4_shared_expert_ane", [](NativeArguments &read) { read.qwen4Options.qwen4SharedExpertAne = true; }},
+      {"qwen4_cpu_input_projections", [](NativeArguments &read) { read.qwen4Options.qwen4CpuInputProjections = true; }},
+      {"single_lane_verify_cap_8", [](NativeArguments &read) { read.qwen4Options.singleLaneVerifyCap8 = true; }},
+      {"draft_probability_floor", [](NativeArguments &read) { read.qwen4Options.draftProbabilityFloor = 0.1; }},
+      {"qwen4_features_off", [](NativeArguments &) {}},
+      {"qwen4_features_together", [](NativeArguments &read) { read.qwen4Options = {true, true, 0.1, true}; }},
       {"max_concurrent_requests", [](NativeArguments &read) { read.lanes = 8; }},
       {"max_concurrent_requests_default", [](NativeArguments &read) { read.lanes = 4; }},
       {"kv_format_default", [](NativeArguments &read) { read.kvFormat = kv::Format::Int8; }},
@@ -251,7 +257,7 @@ void testServerCommandLines(const char *path) {
            read.expertMemory == meant.expertMemory && read.sparseKvMemory == meant.sparseKvMemory &&
            read.kvSpillAlways == meant.kvSpillAlways &&
            read.verifyRows == meant.verifyRows && read.decodeBreaks == meant.decodeBreaks &&
-           read.prefillOutputRows == meant.prefillOutputRows &&
+           read.prefillOutputRows == meant.prefillOutputRows && read.qwen4Options == meant.qwen4Options &&
            read.int8Activations == meant.int8Activations &&
            read.weights == meant.weights && read.lanes == meant.lanes;
   };
@@ -384,6 +390,10 @@ void testRefusals() {
     refuses({"auto", "auto", "--decode-breaks", breaks}, "--decode-breaks requires layer or lane");
   for (const char *rows : {"last", "auto", "READ", ""})
     refuses({"auto", "auto", "--prefill-output-rows", rows}, "--prefill-output-rows requires all or read");
+  for (const char *flag : {"--qwen4-shared-expert-ane", "--qwen4-cpu-input-projections", "--single-lane-verify-cap-8"})
+    refuses({"auto", "auto", flag, "auto"}, std::string(flag) + " requires on or off");
+  for (const char *value : {"nan", "inf", "-0.1", "1.1", "", "none"})
+    refuses({"auto", "auto", "--draft-probability-floor", value}, "--draft-probability-floor requires a probability in [0, 1]");
   // The server passes bytes, auto or off.
   for (const char *size : {"0", "2G", "OFF", ""})
     refuses({"auto", "auto", "--ple-memory", size}, "--ple-memory requires a positive byte count, auto or off");

@@ -15,7 +15,9 @@
 #include "engine/NativeArguments.hpp"
 #include "engine/Types.hpp"
 #include "metal/BackendInstrumentation.hpp"
+#include "metal/abi/HyperConnection.h"
 #include "metal/abi/RowCopy.h"
+#include "metal/abi/Sampling.h"
 #include "model/ExpertStore.hpp"
 #include "model/KvBlockCache.hpp"
 #include "model/KvCopyRead.hpp"
@@ -32,6 +34,7 @@
 #include "ops/KvSlotFormat.hpp"
 #include "ops/PageStorage.hpp"
 #include "ops/Sampling.hpp"
+#include "ops/SharedExpertAne.hpp"
 #include "ops/Vision.hpp"
 #include "tools/LoadOptions.hpp"
 
@@ -45,6 +48,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iomanip>
 #include <iostream>
@@ -1689,6 +1693,49 @@ void requireStatesCapturedInsideCommands(model::Runtime &executor, const metal::
 // hyper-connected layers.
 constexpr uint32_t kReadRowsFixtureRows = 3763;
 constexpr uint32_t kReadRowsFixturePages = (kReadRowsFixtureRows + kv::kPageTokens - 1) / kv::kPageTokens;
+
+// The shared-expert benchmark's S5 fixture: the actual bf16 rows of each
+// layer's FFN input in one full prefill on the oracle's chat fixture.
+void captureSharedExpertInputs(model::Runtime &executor, metal::MetalBackend &backend,
+                               const model::Qwen4ExpLayout &layout, std::span<const uint32_t> chat,
+                               const std::filesystem::path &directory) {
+  constexpr uint32_t rows = model::ExecutionLimits::prefillTokenBudget;
+  constexpr uint64_t id = 6900;
+  require(std::filesystem::create_directory(directory), "the shared-expert capture directory already exists");
+  std::vector<uint32_t> prompt(rows);
+  for (uint32_t row = 0; row < rows; ++row) prompt[row] = chat[row % chat.size()];
+  const std::vector<uint32_t> pages = pageRange(0, (rows + kv::kPageTokens - 1) / kv::kPageTokens);
+  model::RuntimeInstrumentation::setPrefillOutputRows(executor, model::PrefillOutputRows::All);
+  beginCold(executor, makeRequest(id, prompt, 1), 0);
+  executor.setDraftContextPlan(id, planDraftContext(0, rows, {}));
+  ModelBatchItem item = withRevision({id, 0, rows, pages});
+  item.inputTokens = prompt;
+  const BatchPlan plan{.kind = WorkKind::Prefill, .items = {{id, rows}}};
+  BackendInstrumentation::snapshotEvery(backend, "hyper_connection_mix", 0);
+  const auto outputs = executor.submit(plan, std::span(&item, 1), {})->wait();
+  BackendInstrumentation::snapshotEvery(backend, "", 0);
+  const auto snapshots = BackendInstrumentation::takeSnapshots(backend);
+  executor.end(id);
+  require(outputs.size() == 1 && outputs[0].failure.empty() && outputs[0].consumedPromptTokens == rows,
+          "the shared-expert inputs prefill failed");
+  require(snapshots.size() == 2 * layout.layers + 1, "the prefill did not snapshot two mixes per layer and the final mix");
+  for (uint32_t layer = 0; layer < layout.layers; ++layer) {
+    const auto &snapshot = snapshots[2 * layer + 1];
+    HyperConnectionParams parameters{};
+    require(snapshot.pipelineName == "hyper_connection_mix" && snapshot.parameters.size() == sizeof(parameters),
+            "the FFN mix did not write plain rows");
+    std::memcpy(&parameters, snapshot.parameters.data(), sizeof(parameters));
+    const size_t bytes = size_t(rows) * layout.hiddenSize * sizeof(uint16_t);
+    require(parameters.rows == rows && parameters.hidden == layout.hiddenSize && snapshot.buffer.size() >= bytes,
+            "the snapshot does not contain a full FFN input");
+    const auto file = directory / ("layer-" + std::to_string(layer) + ".bf16");
+    std::ofstream out(file, std::ios::binary);
+    out.write(reinterpret_cast<const char *>(snapshot.buffer.data()), static_cast<std::streamsize>(bytes));
+    require(static_cast<bool>(out.flush()), "could not write " + file.string());
+  }
+  std::cout << "captured shared-expert inputs layers=" << layout.layers << " rows=" << rows
+            << " hidden=" << layout.hiddenSize << " directory=" << directory << '\n';
+}
 
 // --prefill-output-rows: a target of hyper-connected layers leaves under
 // read what it leaves under all, each case's prompts prefilled once a mode on
@@ -7648,11 +7695,78 @@ void warmupEos(model::RuntimeContext context, model::LoadedModel &model) {
             << " decode_stop=" << decodeStop << '\n';
 }
 
+// Run the serving chooser and read the selector's actual arguments. The
+// high test floor makes a cut observable without relying on a timing table.
+void requireDecodePolicy(model::Runtime &runtime, metal::MetalBackend &backend, std::span<const uint32_t> seed,
+                         uint64_t firstId, uint32_t width, float temperature, float floor, bool capped,
+                         bool fixed, bool force) {
+  const std::vector<uint32_t> prompt(seed.begin(), seed.begin() + std::min<size_t>(64, seed.size()));
+  std::vector<std::vector<uint32_t>> pages;
+  pages.reserve(width);
+  for (uint32_t lane = 0; lane < width; ++lane)
+    pages.push_back(pageRange(4 * lane, 4));
+  BatchPlan plan{.kind = WorkKind::Decode, .decodeStage = DecodeStage::Regular};
+  std::vector<ModelBatchItem> items;
+  for (uint32_t lane = 0; lane < width; ++lane) {
+    const uint64_t id = firstId + lane;
+    EngineRequest request = makeRequest(id, prompt, 64);
+    request.flags = RequestIgnoreEndOfSequence;
+    request.sampling = {.temperature = temperature, .topP = 0.95F, .topK = 20, .seed = 911 + lane};
+    beginCold(runtime, request, lane);
+    requireOpen(prefillChunk(runtime, id, 0, prompt, pages[lane]), "decode policy");
+    plan.items.push_back({id, 0});
+    items.push_back(withRevision({id, prompt.size(), 0, pages[lane]}));
+  }
+  if (force) model::RuntimeInstrumentation::forceStepRows(runtime, model::StepCosts::kWideCap);
+  const auto before = runtime.telemetry();
+  BackendInstrumentation::captureCommands(backend, true);
+  const auto results = runtime.decode(plan, items);
+  BackendInstrumentation::captureCommands(backend, false);
+  const auto commands = BackendInstrumentation::takeCapturedCommands(backend);
+  model::RuntimeInstrumentation::forceStepRows(runtime, std::nullopt);
+  VerifyRowsParams params{};
+  uint32_t selectors = 0;
+  for (const auto &command : commands)
+    for (const auto &dispatch : command.dispatches)
+      if (dispatch.pipelineName == "draft_verify_rows") {
+        require(dispatch.bytes.size() == 1 && dispatch.bytes[0].sizeBytes == sizeof params,
+                "decode policy: selector arguments changed");
+        std::memcpy(&params, dispatch.bytes[0].data, sizeof params);
+        ++selectors;
+      }
+  require(selectors == 1 && params.lanes == width && params.floor == floor,
+          "decode policy: selector took a different floor");
+  require(!capped || (params.rows <= model::StepCosts::kNarrowCap &&
+                      params.lane_cap == model::StepCosts::kNarrowCap), "decode policy: eight-row cap was exceeded");
+  require(!force || params.rows == model::StepCosts::kWideCap, "decode policy: the forced grid changed");
+  const auto after = runtime.telemetry();
+  require(after.draftFloorSteps - before.draftFloorSteps == uint64_t{floor > 0.0F} &&
+              after.verifyCapSteps - before.verifyCapSteps == uint64_t{capped},
+          "decode policy: counters did not reflect the executed strategies");
+  require(results.size() == width, "decode policy: cycle lost a lane");
+  for (const auto &result : results)
+    require(result.failure.empty() && !result.outputTokens.empty(), "decode policy: cycle failed");
+  const auto choices = model::RuntimeInstrumentation::takeStepChoices(runtime);
+  require(choices.size() == (fixed || force ? 0 : 1), "decode policy: a fixed cycle was treated as auto");
+  if (!choices.empty() && width == 1) {
+    const auto &choice = choices.front();
+    require(choice.floorZeroRows >= choice.verified &&
+                (floor > 0.0F ? choice.floorZeroRows > choice.verified : choice.floorZeroRows == choice.verified),
+            "decode policy: the selector's live rows did not reflect its floor");
+    std::cout << "decode_policy temperature=" << temperature << " floor=" << floor << " grid=" << params.rows
+              << " without_cap=" << choice.uncappedRows << " live=" << choice.verified
+              << " live_without_floor=" << choice.floorZeroRows << " retained=" << choice.retained << '\n';
+  }
+  for (const auto &item : items) runtime.end(item.requestId);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
   try {
-    bool readRowsOnly = false;
+    bool readRowsOnly = false, decodePolicyOnly = false;
+    std::filesystem::path sharedExpertInputs;
+    std::string sharedExpertCheck;
     model::PrefillOutputRows prefillRows = model::PrefillOutputRows::All;
     bool imagesOnly = false, warmupEosOnly = false, prefillGroupsOnly = false, spillOnly = false, siblingsOnly = false;
     SpillOptions spill;
@@ -7695,10 +7809,15 @@ int main(int argc, char **argv) {
            "[--ane-ffn-share SHARE] [--ane-ffn-fault EVALUATION] [--weights original|auto] [--ple-memory SIZE] "
            "[--expert-memory SIZE] [--max-context TOKENS] [--lanes N] [--spill-tokens N] [--spill-window PAGES] "
            "[--spill-buffers 1|2] [--images-only | --warmup-eos-only | --prefill-groups-only | --spill-only | "
-           "--siblings-only | --read-rows-only]");
+           "--siblings-only | --read-rows-only | --decode-policy-only | --shared-expert-inputs DIRECTORY | --shared-expert-check poison|failure]");
     for (int i = 3; i < argc; ++i) {
       const std::string_view option(argv[i]);
-      if (option == "--read-rows-only") readRowsOnly = true;
+      if (option == "--shared-expert-inputs" && i + 1 < argc) sharedExpertInputs = argv[++i];
+      else if (option == "--shared-expert-check" && i + 1 < argc) {
+        sharedExpertCheck = argv[++i];
+        require(sharedExpertCheck == "poison" || sharedExpertCheck == "failure", "unknown shared expert fault");
+      } else if (option == "--decode-policy-only") decodePolicyOnly = true;
+      else if (option == "--read-rows-only") readRowsOnly = true;
       else if (option == "--prefill-output-rows" && i + 1 < argc) {
         const std::string_view value(argv[++i]);
         if (value != "all" && value != "read") fail("invalid prefill output rows");
@@ -7810,7 +7929,8 @@ int main(int argc, char **argv) {
         model::loadModel(backend, modelRoot, descriptor, loadOptions);
     if (loadOptions.streamedTableBytes)
       std::cout << "ple_memory=" << (model.streamedTable() ? "streamed" : "ignored") << '\n';
-    ops::ExecutionPlans operators(backend.capabilities(), ops::Int8Activations::On);
+    ops::ExecutionPlans operators(backend.capabilities(), sharedExpertInputs.empty() ? ops::Int8Activations::On
+                                                                                    : ops::Int8Activations::Off);
     model::ModelMemoryPlan executorPlan = model::plannedRuntimeMemory(model, operators, format, stateFormat,
                                                                       model::StreamedParts::loaded(model), lanes);
     // The memory plan with `aneFfnBytes` set aside for the prefill FFN's
@@ -7848,7 +7968,8 @@ int main(int argc, char **argv) {
     // a pool and a runtime of its own that the context the oracle asks the
     // split to leave does not count.
     if (model.descriptor.capabilities.sparseKv &&
-        (spillOnly || !(imagesOnly || warmupEosOnly || prefillGroupsOnly || siblingsOnly || readRowsOnly)))
+        (spillOnly || !(!sharedExpertInputs.empty() || !sharedExpertCheck.empty() || imagesOnly || warmupEosOnly || prefillGroupsOnly || siblingsOnly || readRowsOnly ||
+                        decodePolicyOnly)))
       requireSpilledKvMatchesResident(backend, model, modelRoot, operators, governed, governor, format, stateFormat,
                                       spill);
     if (spillOnly) {
@@ -8003,6 +8124,120 @@ int main(int argc, char **argv) {
     const uint64_t arenaBytes = executorPlan.sharedPrefillPlannedAllocatedBytes +
                                 executorPlan.sharedDecodePlannedAllocatedBytes;
     std::optional<model::Runtime> runtime;
+    if (!sharedExpertCheck.empty()) {
+      const auto *weights = std::get_if<model::Qwen4ExpWeights>(&model.target);
+      require(weights && !weights->loop && weights->layers.size() == 40 && !model.expertStore() && !aneFfn,
+              "the shared-expert oracle needs the resident Qwen4-35B target");
+      constexpr uint32_t rows = 1024;
+      const auto prompt = repeatedChat(targetTokens->samplingSeed, rows);
+      const auto table = pageRange(0, (rows + kv::kPageTokens - 1) / kv::kPageTokens);
+      const auto vocab = descriptor.capabilities.vocabularySize;
+      require(!table.empty() && table.back() < pages.pageCount(), "insufficient KV for the shared-expert oracle");
+      struct State {
+        std::vector<float> logits;
+        std::vector<uint8_t> cell, window, kv;
+        std::vector<std::vector<uint16_t>> rings;
+        std::vector<uint32_t> tokens;
+        bool operator==(const State &) const = default;
+      };
+      const auto run = [&](uint64_t id) {
+        beginCold(*runtime, makeRequest(id, prompt, 1), 0);
+        runtime->setDraftContextPlan(id, planDraftContext(0, rows, {}));
+        const auto result = prefillChunk(*runtime, id, 0, prompt, table);
+        require(result.failure.empty() && result.consumedPromptTokens == rows, "shared-expert prefill failed");
+        const auto logits = model::RuntimeInstrumentation::lastLogits(*runtime, 0).first(vocab);
+        require(std::ranges::all_of(logits, [](float x) { return std::isfinite(x); }), "non-finite prefill logits");
+        State state{{logits.begin(), logits.end()}, bytesOf(states.current(0).stateBase),
+                    windowRows(bytesOf(states.window(0)), states.layout().draft.contextWidth, rows),
+                    {}, committedState(*runtime, states, 0).rings, result.outputTokens};
+        for (uint32_t page : table)
+          for (const auto &tensor : pages.spans(page)) {
+            const auto *data = reinterpret_cast<const uint8_t *>(tensor.data());
+            state.kv.insert(state.kv.end(), data, data + tensor.size());
+          }
+        runtime->end(id);
+        return state;
+      };
+      const auto start = [&] {
+        require(static_cast<bool>(governedFor(governor, "shared-expert oracle arenas")(
+                    arenaBytes, [&] { runtime.emplace(context); })), "shared-expert oracle arenas refused");
+      };
+      start();
+      const auto baseline = run(23400);
+      runtime.reset();
+      ane::ProgramInstrumentation::Faults fault;
+      if (sharedExpertCheck == "poison") fault.poisonedEvaluation = 2;
+      else fault.failingEvaluation = 2;
+      ane::ProgramInstrumentation::arm(fault);
+      std::vector<const ops::BlockMoeWeights *> blocks;
+      for (const auto &layer : weights->layers) blocks.push_back(&layer.ffn);
+      ops::SharedExpertAne shared(backend, blocks, {});
+      context.sharedExpertAne = &shared;
+      require(shared.release(), "could not unload the idle shared-expert ANE");
+      shared.restore();
+      start();
+      const auto accelerated = run(23401);
+      const uint64_t evaluations = runtime->telemetry().sharedExpertAneEvaluations;
+      require(evaluations >= 39 && !runtime->telemetry().sharedExpertAneReruns, "shared expert never served");
+      const auto logSum = [](const auto &logits) {
+        const double peak = *std::ranges::max_element(logits);
+        double sum = 0;
+        for (float x : logits) sum += std::exp(x - peak);
+        return peak + std::log(sum);
+      };
+      const double gpuZ = logSum(baseline.logits), aneZ = logSum(accelerated.logits);
+      double kl = 0;
+      for (uint32_t t = 0; t < vocab; ++t) {
+        const double gpu = baseline.logits[t] - gpuZ;
+        kl += std::exp(gpu) * (gpu - accelerated.logits[t] + aneZ);
+      }
+      std::cout << "shared_expert_next_token_kl=" << kl << " evaluations=" << evaluations << std::endl;
+      require(std::isfinite(kl) && kl <= 1.2e-3, "shared-expert prefill exceeded the next-token KL bound");
+      require(run(23402) == baseline && run(23403) == baseline, "GPU replay or the next GPU prefill changed state");
+      require(runtime->telemetry().sharedExpertAneReruns == 1 &&
+                  runtime->telemetry().sharedExpertAneEvaluations == evaluations,
+              "shared expert did not retire on its first failure");
+      runtime.reset();
+      std::cout << "PASS model-runtime-oracle scope=shared-expert-check fault=" << sharedExpertCheck << '\n';
+      return 0;
+    }
+    if (decodePolicyOnly) {
+      const auto *qwen4 = std::get_if<model::Qwen4ExpLayout>(&descriptor.target);
+      const bool supported = qwen4 && qwen4->family == model::kQwen4_35BLayout.family && !qwen4->looped() &&
+                             !model.expertStore() && operators.calibration().simdgroupMma;
+      uint64_t id = 23300;
+      struct Mode final {
+        model::VerifyRows policy;
+        float floor;
+        bool cap;
+      };
+      const Mode modes[]{{model::VerifyRows::All, 1.0F, true},
+                         {model::VerifyRows::Auto, 0.0F, false},
+                         {model::VerifyRows::Auto, 1.0F, false},
+                         {model::VerifyRows::Auto, 0.0F, true},
+                         {model::VerifyRows::Auto, 1.0F, true}};
+      for (const auto [policy, floor, cap] : modes) {
+        context.verifyRows = policy;
+        context.qwen4Options.draftProbabilityFloor = floor;
+        context.qwen4Options.singleLaneVerifyCap8 = cap;
+        require(static_cast<bool>(governedFor(governor, "the decode policy arenas")(
+                    arenaBytes, [&] { runtime.emplace(context); })),
+                "decode policy: runtime arenas were refused");
+        const bool fixed = policy == model::VerifyRows::All;
+        const bool active = !fixed && supported;
+        for (float temperature : {0.0F, 0.8F}) {
+          requireDecodePolicy(*runtime, backend, targetTokens->samplingSeed, id, 1, temperature,
+                              active ? floor : 0.0F, active && cap, fixed, false);
+          id += 2;
+        }
+        requireDecodePolicy(*runtime, backend, targetTokens->samplingSeed, id, 2, 0.8F, 0.0F, false, fixed, false);
+        id += 2;
+        requireDecodePolicy(*runtime, backend, targetTokens->samplingSeed, id++, 1, 0.0F, 0.0F, false, fixed, true);
+        runtime.reset();
+      }
+      std::cout << "PASS model-runtime-oracle scope=decode-policy-only supported=" << supported << '\n';
+      return 0;
+    }
     const metal::AllocationResult arenas =
         governedFor(governor, "the runtime arenas")(arenaBytes, [&] { runtime.emplace(context); });
     require(static_cast<bool>(arenas),
@@ -8068,6 +8303,11 @@ int main(int argc, char **argv) {
       std::cout << "PASS model-runtime-oracle scope=siblings-only model=" << model.name()
                 << " (a branched lane's path computes what it computes whatever its tree's other rows hold, every "
                    "expert tile on the staged tile)\n";
+      return 0;
+    }
+    if (!sharedExpertInputs.empty()) {
+      require(qwen4 && !qwen4->looped(), "--shared-expert-inputs requires a non-looped Qwen4 target");
+      captureSharedExpertInputs(executor, backend, *qwen4, targetTokens->samplingSeed, sharedExpertInputs);
       return 0;
     }
     const auto checkReadRows = [&] {

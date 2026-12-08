@@ -49,9 +49,11 @@
 #include "metal/abi/HyperConnection.h"
 #include "model/SparseRowStore.hpp"
 #include "ops/Embedding.hpp"
+#include "ops/CpuInputProjection.hpp"
 #include "ops/KernelCalibration.hpp"
 #include "ops/KernelSelection.hpp"
 #include "ops/Linear.hpp"
+#include "ops/RowCopy.hpp"
 
 #include <dispatch/dispatch.h>
 
@@ -2724,6 +2726,85 @@ bool wants(const char *name) {
   return false;
 }
 
+// Compare the CPU projection's actual fp32 SGEMM result, before its final
+// bf16 rounding, against independent decoding of the native affine weights.
+// Basis vectors expose every weight and its half rounding, including the
+// second segment at a nonzero offset. The dense rows exercise accumulation.
+static void cpuInputProjection(MetalBackend &backend, const Linear &linear) {
+  static_assert(CpuInputProjection::share(1023) == 0 && CpuInputProjection::share(1024) == 128 &&
+                CpuInputProjection::share(1715) == 192 && CpuInputProjection::share(2048) == 256 &&
+                CpuInputProjection::share(4096) == 256);
+  constexpr uint32_t K = 128, N = 64, stride = 3 * N, rows = K + 3;
+  const Fmt f = fmtNamed("af8g64");
+  const Tensor first = tensor(backend, f, N, K), second = tensor(backend, f, N, K);
+  const Projection p = projection({&first, &second}, stride);
+  const Tensor unsupported = tensor(backend, Q80, N, K);
+  if (CpuInputProjection::supports(projection({&unsupported}, N))) fail("CPU split accepts Q8_0");
+  const auto cpu = CpuInputProjection::prepare(p);
+  std::vector<float> inputs = activations(Inputs::Dense, rows, K);
+  std::fill_n(inputs.begin(), K * K, 0.0f);
+  for (uint32_t k = 0; k < K; ++k) inputs[k * K + k] = 1.0f;
+  const auto x = storageRows(inputs, K, rows, rows);
+  std::vector<uint16_t> output(size_t{rows} * stride, kUnwritten);
+  std::vector<float> inScratch(x.size()), products(size_t{rows} * 2 * N);
+  cpu.evaluate(rows, x, output, inScratch, products);
+  bool rejected = false;
+  try {
+    cpu.evaluate(rows, x, std::span(output).first(output.size() - 1), inScratch, products);
+  } catch (const std::invalid_argument &) { rejected = true; }
+  if (!rejected) fail("CPU split accepts a short output");
+  std::vector<uint16_t> gpu;
+  if (backend.capabilities().gpuClass() == GpuClass::Apple7)
+    gpu = run(backend, linear, linear.plan(p, rows), p, nullptr, x, {}, kPoisonNaN, 2 * N, "CPU peer MMA").output;
+  for (uint32_t col = 0; col < 2 * N; ++col) {
+    const Tensor &t = col < N ? first : second;
+    std::vector<float> weights(K);
+    rowValues(f, t.native.data() + (col % N) * rowBytes(f, K), K, weights.data());
+    for (float &w : weights) w = h2f(f2h(w));
+    for (uint32_t r = 0; r < rows; ++r) {
+      const Dot reference = dot(inputs.data() + r * K, weights.data(), K);
+      const double error = r < K ? 0 : projectionBound(reference, false);
+      const Interval bound{reference.value - error, reference.value + error};
+      if (std::abs(products[r * 2 * N + col] - reference.value) > error ||
+          !inside(output[r * stride + col], bound) || (!gpu.empty() && !inside(gpu[r * stride + col], bound)))
+        fail("CPU/GPU projection exceeds half-rounded fp64 reference");
+    }
+  }
+  for (uint32_t r = 0; r < rows; ++r)
+    for (uint32_t col = 2 * N; col < stride; ++col)
+      if (output[r * stride + col] != kUnwritten) fail("CPU input projection overwrote row padding");
+  if (backend.capabilities().gpuClass() == GpuClass::Apple7) {
+    // A partially filled last GPU tile before the 128-row CPU tail. Move
+    // rows to the input before the fork, then copy the joined output in the
+    // same command, so a late or prematurely released result is observable.
+    constexpr uint32_t chunkRows = 1027, cpuRows = CpuInputProjection::share(chunkRows);
+    std::vector<uint16_t> basis(size_t{chunkRows} * K, 0);
+    for (uint32_t r = 0; r < chunkRows; ++r) basis[r * K + r % K] = floatToBf16(1);
+    const auto plan = linear.plan(p, chunkRows);
+    const auto expected = run(backend, linear, plan, p, nullptr, basis, {}, kPoisonNaN, 2 * N, "full GPU").output;
+    auto original = bfloats(backend, basis);
+    Guarded source(backend, basis.size() * 2, 0xff), result(backend, size_t{chunkRows} * stride * 2, 0xff),
+        joined(backend, result.bytes, 0);
+    Scratch tmp(backend, scratchSize(linear, plan, p));
+    tmp.poison(kPoisonNaN);
+    CommandGraph graph;
+    RowCopy::add(graph, original.view, {0, K, 0}, source.view, {0, K, 0}, chunkRows, K);
+    uint32_t evaluated = 0;
+    const auto didSplit = CpuInputProjection::addSplit(graph, linear, p,
+        {.input = source.view, .output = result.view, .scratch = tmp.bindings()}, plan,
+        [&](uint32_t tail, const MetalBuffer &tailX, const MetalBuffer &tailY) {
+          evaluated += tail;
+          cpu.evaluate(tail, {static_cast<const uint16_t *>(tailX.contents()), size_t{tail} * K},
+                       {static_cast<uint16_t *>(tailY.contents()), size_t{tail} * stride}, inScratch, products);
+        });
+    RowCopy::add(graph, result.view, {0, stride, 0}, joined.view, {0, stride, 0}, chunkRows, stride);
+    static_cast<void>(backend.submitCommandAsync(graph.command()).wait());
+    if (!didSplit || evaluated != cpuRows || joined.halves() != expected || !joined.intact() || !result.intact())
+      fail("CPU and GPU row split disagrees with all GPU or writes outside the joined output");
+  }
+  section("CPU input projection, affine half rounding, segmented output, MMA reference and fallback");
+}
+
 int main(int argc, char **argv) {
   @autoreleasepool {
     if (argc != 2) {
@@ -2735,6 +2816,7 @@ int main(int argc, char **argv) {
       const Linear linear(backend.capabilities(), Int8Activations::On, StepKind::Prefill);
       fp32RegisterTable = backend.capabilities().appleGpuFamily < 9;
       if (fp32RegisterTable) stagedLanes = splash::ops::kMaximumMmaStagedRows / kLaneRows;
+      if (wants("cpu-input")) cpuInputProjection(backend, linear);
       // Apple7/8 run the staged tiles' dispatches on their MMA kernels and the register tile's on its F32 instances.
       for (const LinearTile tile : {LinearTile::GgufRegister, LinearTile::GgufStaged}) {
         if (!wants(tile == LinearTile::GgufRegister ? "register" : "staged")) continue;

@@ -375,6 +375,34 @@ StepCosts measuredTable(std::span<const uint32_t> classes, uint32_t mostRows, bo
 // (ExecutionPlans::decodeRowClasses on an Apple9 GPU).
 constexpr uint32_t kClasses[] = {1, 3, 9, 17, 25, 33, 49};
 
+void independentVerifyFloorAndCap() {
+  const std::vector<std::vector<float>> copying(1, std::vector<float>(StepCosts::kWideCap - 1, 1.0F));
+  const auto chances = spansOf(copying);
+  const StepCosts costs = measuredTable(kClasses, 64, false, [](uint32_t, const StepCosts::Point &point) {
+    return point.last <= 2 ? 4.0 : point.last <= StepCosts::kNarrowCap ? 20.0 : 24.0;
+  });
+  const StepCosts::Choice normal = costs.choose(chances);
+  require(normal.step.rows == StepCosts::kWideCap && normal.floor == 0.0F,
+          "the default choice did not prefer a wide step at floor zero");
+  constexpr float floor = 0.125F;
+  const StepCosts::Choice floored = costs.choose(chances, {}, std::nullopt, floor);
+  require(floored.step.rows == normal.step.rows && floored.step.laneCap == normal.step.laneCap &&
+              floored.expected == normal.expected &&
+              floored.milliseconds == normal.milliseconds && floored.floor == floor,
+          "a post-draft floor changed the chosen grid or its price");
+  const StepCosts::Choice capped = costs.choose(chances, {}, StepCosts::kNarrowCap);
+  require(capped.step.rows == 2 && capped.step.laneCap == StepCosts::kNarrowCap && capped.floor == 0.0F,
+          "the cap did not re-evaluate narrower candidates at their measured prices");
+  const StepCosts::Choice both = costs.choose(chances, {}, StepCosts::kNarrowCap, floor);
+  require(both.step.rows == capped.step.rows && both.step.laneCap == capped.step.laneCap &&
+              both.milliseconds == capped.milliseconds && both.floor == floor,
+          "combining the cap and floor changed either option's behavior");
+  const StepCosts cold(kClasses, 64, false);
+  const StepCosts::Choice unmeasured = cold.choose(chances, {}, StepCosts::kNarrowCap, floor);
+  require(unmeasured.step.rows == StepCosts::kNarrowCap && unmeasured.floor == floor,
+          "an unmeasured table dropped the independent post-draft floor");
+}
+
 // A rising table measures each class of more than one row at its first rows
 // and its last, the rows past the first rising from it; a dense table at its
 // last rows alone.
@@ -1206,6 +1234,7 @@ int main() {
     invalidInputs();
     replaysMedian();
     risingPoints();
+    independentVerifyFloorAndCap();
     choiceOverTheTable();
     pricesEachLaneCap();
     unmeasuredAndBounds();

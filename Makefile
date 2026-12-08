@@ -209,7 +209,7 @@ $(HOST_STEP_LIB): $(HOST_STEP_SOURCE) | $(BUILD)
 ENGINE_BUILD := $(BUILD)/engine
 ENGINE_LIBRARY := $(ENGINE_BUILD)/libsplash.a
 ENGINE_LINKFLAGS := -framework Foundation -framework Metal -framework IOKit \
-	-framework IOSurface
+	-framework IOSurface -framework Accelerate
 ENGINE_DEPFLAGS := -MMD -MP
 # Configuration belongs to each successful output, not to a shared timestamp:
 # macOS make can treat a new stamp and an old binary in the same second as equal.
@@ -270,8 +270,10 @@ ENGINE_CPP_SOURCES := \
 	runtime/ops/InklingVision.cpp \
 	runtime/ops/Linear.cpp \
 	runtime/ops/LinearGguf.cpp \
+	runtime/ops/CpuInputProjection.cpp \
 	runtime/ops/KernelSelection.cpp \
 	runtime/ops/HotExperts.cpp \
+	runtime/ops/SharedExpertAne.cpp \
 	runtime/ops/MoE.cpp \
 	runtime/ops/Normalization.cpp \
 	runtime/ops/HyperConnection.cpp \
@@ -337,6 +339,7 @@ ENGINE_CPP_SOURCES := \
 	runtime/model/Qwen3_6Moe.cpp \
 	runtime/model/Qwen3_8.cpp \
 	runtime/model/Qwen4Exp.cpp \
+	runtime/model/Qwen4CpuInputs.cpp \
 	runtime/model/Qwen4Loop.cpp \
 	runtime/model/Qwen4Steps.cpp \
 	runtime/model/Qwen4ExpTarget.cpp \

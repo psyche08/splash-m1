@@ -1,7 +1,7 @@
 // Whether the Neural Engine can take the shared expert slice of Qwen4-35B-A3B's MoE blocks (hidden 2048 -> 512 ->
 // 2048, SiLU, every row of a prefill chunk: one ninth of a chunk's expert rows, known when the command is encoded)
 // off the GPU through ane::Handoff, with no CPU step: a microbenchmark of the question, not an engine path.
-//   moe-shared-ane-benchmark <metallib> <model bundle> [--phase load,numeric,scaled,latency,beside,command,b16|all]
+//   moe-shared-ane-benchmark <metallib> <model bundle> [--phase load,numeric,scaled,scaled-gate,latency,beside,command,b16|all]
 //       [--layers 0,20,39] [--rows 128,384,1024,1715,2048] [--rounds 30] [--command-rounds 7] [--programs 40]
 //       [--silu sigmoid|tanh] [--spatial HxW] [--nonce text] [--inputs rows.bf16] [--cache directory]
 //       [--compile-budget seconds] [--commit text] [--out result.json]
@@ -16,6 +16,9 @@
 //   input set (S1 uniform, S2 unit-RMS Gaussian rows, S3 = S2 / 16, S4 = S2 * 16, S5 a file's rows).
 // - scaled: the numeric phase's rows against the reference through a program that takes each token's row over a
 //   power of two near its RMS and the scales beside them, with a gain on the up branch: what small rows need.
+// - scaled-gate: the per-token scale, gain 2^4, tanh candidate checked against Metal and the double reference.
+//   Requires --inputs <directory> with a layer-N.bf16 file for every requested layer. S1–S3 and S5 meet the full
+//   numeric limits; S4 must stay finite. The weighted block comparison reuses the synthetic routed block.
 // - latency: an evaluation's time on an idle GPU by width, back to back, at a prefill's cadence (one layer-step
 //   every 49 ms) on one program and rotating over all loaded, and first after 2 s and 20 s idle.
 // - beside: the same beside a GPU running expert passes, the GPU's slowdown, and the shared slice's GPU cost: the
@@ -333,7 +336,8 @@ std::vector<InputSet> inputSets(const std::string &file) {
     std::ifstream stream(file, std::ios::binary);
     std::vector<char> bytes((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
     const size_t rows = bytes.size() / (2 * kHidden);
-    if (!rows) throw std::runtime_error("--inputs holds no row of " + std::to_string(kHidden) + " bf16 values");
+    if (!rows || bytes.size() % (2 * kHidden))
+      throw std::runtime_error(file + " does not hold whole rows of " + std::to_string(kHidden) + " bf16 values");
     InputSet s5{"S5", std::vector<float>(count)};
     for (size_t i = 0; i < count; ++i) {
       uint16_t bits;
@@ -862,7 +866,8 @@ struct Run final {
 
   void load();
   void numeric();
-  void scaled();
+  void scaled(bool gate = false);
+  bool scaledGatePassed = false;
   void latency();
   void beside();
   void command();
@@ -1070,6 +1075,76 @@ void Run::load() {
   verdict("C4_programs_loaded", layers.size())("C4_all_evaluate_ok", allOk)("C4_construct_total_s", total);
 }
 
+// The shared expert's real Metal result and its routing weight in the replayed block.
+struct GpuNumericRows final {
+  std::vector<float> values = std::vector<float>(size_t(kChunk) * kHidden);
+  std::vector<float> weight = std::vector<float>(kChunk);
+  double blockNorm = 0, sharedNorm = 0;
+
+  explicit GpuNumericRows(const Step &step) {
+    const auto *routeRows = static_cast<const uint32_t *>(step.buffers.scratch.routeRows.contents());
+    const auto *routing = static_cast<const float *>(step.buffers.scratch.routingWeights.contents());
+    const auto *expert = static_cast<const uint16_t *>(step.buffers.scratch.expertOutput.contents());
+    const auto *blockRows = static_cast<const uint16_t *>(step.buffers.output.contents());
+    for (uint32_t r = 0; r < kChunk; ++r) {
+      weight[r] = routing[size_t(r) * kRoutes + kTopK];
+      const uint16_t *row = expert + size_t(routeRows[size_t(r) * kRoutes + kTopK]) * kHidden;
+      for (uint32_t c = 0; c < kHidden; ++c) {
+        const float value = values[size_t(r) * kHidden + c] = fromBf16(row[c]);
+        blockNorm += std::pow(double(fromBf16(blockRows[size_t(r) * kHidden + c])), 2);
+        sharedNorm += std::pow(double(weight[r]) * value, 2);
+      }
+    }
+  }
+};
+
+double relativeRms(double difference, double norm) {
+  if (norm == 0) return difference == 0 ? 0 : INFINITY;
+  return std::sqrt(difference / norm);
+}
+
+double againstReference(const Reference &ref, std::span<const float> rows) {
+  double difference = 0, norm = 0;
+  for (size_t i = 0; i < ref.rows.size(); ++i)
+    for (uint32_t c = 0; c < kHidden; ++c) {
+      const double value = ref.y[i * kHidden + c];
+      difference += std::pow(double(rows[size_t(ref.rows[i]) * kHidden + c]) - value, 2);
+      norm += value * value;
+    }
+  return relativeRms(difference, norm);
+}
+
+struct NumericErrors final {
+  double aneVsGpu = 0, aneVsRef = 0, gpuVsRef = 0, worst = 0, peak = 0, blockError = 0;
+
+  NumericErrors(const Reference &ref, const GpuNumericRows &gpu, const Output &out) {
+    double difference = 0, norm = 0, blockDifference = 0;
+    for (uint32_t r = 0; r < kChunk; ++r) {
+      double rowDifference = 0, rowNorm = 0;
+      for (uint32_t c = 0; c < kHidden; ++c) {
+        const size_t index = size_t(r) * kHidden + c;
+        const double g = gpu.values[index], d = double(out.rounded[index]) - g;
+        rowDifference += d * d;
+        rowNorm += g * g;
+        peak = std::max(peak, std::abs(d));
+      }
+      difference += rowDifference;
+      norm += rowNorm;
+      blockDifference += double(gpu.weight[r]) * gpu.weight[r] * rowDifference;
+      worst = std::max(worst, relativeRms(rowDifference, rowNorm));
+    }
+    aneVsGpu = relativeRms(difference, norm);
+    aneVsRef = againstReference(ref, out.rounded);
+    gpuVsRef = againstReference(ref, gpu.values);
+    blockError = relativeRms(blockDifference, gpu.blockNorm);
+  }
+
+  [[nodiscard]] bool passes(const Output &out) const {
+    return out.nonfinite == 0 && aneVsRef <= std::max(2 * gpuVsRef, 0.005) &&
+           aneVsGpu <= 0.01 && worst <= 0.05 && blockError <= 0.002;
+  }
+};
+
 // Phase 2: the ANE's rows against the GPU's and against the reference.
 void Run::numeric() {
   const std::vector<InputSet> sets = inputSets(options.inputs);
@@ -1100,34 +1175,8 @@ void Run::numeric() {
     for (const InputSet &set : sets) {
       step.set(set.values, set.values);
       step.run(block);
-      // The GPU's shared rows, their routing weights and the block's output.
-      const auto *routeRows = static_cast<const uint32_t *>(step.buffers.scratch.routeRows.contents());
-      const auto *routing = static_cast<const float *>(step.buffers.scratch.routingWeights.contents());
-      const auto *expert = static_cast<const uint16_t *>(step.buffers.scratch.expertOutput.contents());
-      const auto *blockRows = static_cast<const uint16_t *>(step.buffers.output.contents());
-      std::vector<float> gpuRows(size_t(kChunk) * kHidden), weight(kChunk);
-      double blockNorm = 0, sharedNorm = 0;
-      for (uint32_t r = 0; r < kChunk; ++r) {
-        weight[r] = routing[size_t(r) * kRoutes + kTopK];
-        const uint16_t *row = expert + size_t(routeRows[size_t(r) * kRoutes + kTopK]) * kHidden;
-        for (uint32_t c = 0; c < kHidden; ++c) {
-          const float value = gpuRows[size_t(r) * kHidden + c] = fromBf16(row[c]);
-          blockNorm += std::pow(double(fromBf16(blockRows[size_t(r) * kHidden + c])), 2);
-          sharedNorm += std::pow(double(weight[r]) * value, 2);
-        }
-      }
+      const GpuNumericRows gpu(step);
       const Reference ref = reference(w, set.values, referenceRows);
-      const auto against = [&](const std::vector<float> &rows) {
-        double difference = 0, norm = 0;
-        for (size_t i = 0; i < ref.rows.size(); ++i)
-          for (uint32_t c = 0; c < kHidden; ++c) {
-            const double value = ref.y[i * kHidden + c];
-            difference += std::pow(double(rows[size_t(ref.rows[i]) * kHidden + c]) - value, 2);
-            norm += value * value;
-          }
-        return std::sqrt(difference / norm);
-      };
-      const double gpuVsRef = against(gpuRows);
       const double largest = std::max({ref.maxX, ref.maxG, ref.maxU, ref.maxH, ref.maxY});
       const std::vector<uint16_t> bits = bitsOf(set.values);
       for (const bool tanh : {false, true}) {
@@ -1142,33 +1191,18 @@ void Run::numeric() {
           continue;
         }
         const Output out = read(p.surfaces, kChunk);
-        double difference = 0, norm = 0, worst = 0, peak = 0, blockDifference = 0;
-        for (uint32_t r = 0; r < kChunk; ++r) {
-          double rowDifference = 0, rowNorm = 0;
-          for (uint32_t c = 0; c < kHidden; ++c) {
-            const double g = gpuRows[size_t(r) * kHidden + c], d = double(out.rounded[size_t(r) * kHidden + c]) - g;
-            rowDifference += d * d;
-            rowNorm += g * g;
-            peak = std::max(peak, std::abs(d));
-          }
-          difference += rowDifference;
-          norm += rowNorm;
-          blockDifference += double(weight[r]) * weight[r] * rowDifference;
-          worst = std::max(worst, std::sqrt(rowDifference / rowNorm));
-        }
-        const double aneVsGpu = std::sqrt(difference / norm), aneVsRef = against(out.rounded),
-                     blockError = std::sqrt(blockDifference / blockNorm);
-        o("rel_rms_ane_vs_gpu", aneVsGpu)("rel_rms_ane_vs_ref", aneVsRef)("rel_rms_ane_fp16_vs_ref", against(out.raw))
+        const NumericErrors errors(ref, gpu, out);
+        const auto &[aneVsGpu, aneVsRef, gpuVsRef, worst, peak, blockError] = errors;
+        o("rel_rms_ane_vs_gpu", aneVsGpu)("rel_rms_ane_vs_ref", aneVsRef)("rel_rms_ane_fp16_vs_ref", againstReference(ref, out.raw))
             ("rel_rms_gpu_vs_ref", gpuVsRef)("worst_row_rel_rms", worst)("max_abs_diff", peak)
-            ("block_rel_rms", blockError)("shared_share_of_block", std::sqrt(sharedNorm / blockNorm))
+            ("block_rel_rms", blockError)("shared_share_of_block", relativeRms(gpu.sharedNorm, gpu.blockNorm))
             ("nonfinite", out.nonfinite)("max_x", ref.maxX)("max_g", ref.maxG)("max_u", ref.maxU)("max_h", ref.maxH)
             ("max_y", ref.maxY)("fp16_headroom", 65504.0 / largest);
         // C3, on S1 to S3; S4 only has to stay finite.
         const bool finite = out.nonfinite == 0;
         const bool pass = set.name == "S4" || set.name == "S5"
                               ? finite
-                              : finite && aneVsRef <= std::max(2 * gpuVsRef, 0.005) && aneVsGpu <= 0.01 &&
-                                    worst <= 0.05 && blockError <= 0.002;
+                              : errors.passes(out);
         o("c3_pass", pass);
         const std::string form = tanh ? "tanh" : "sigmoid";
         passes[form] = (passes.contains(form) ? passes[form] : true) && pass;
@@ -1189,17 +1223,30 @@ void Run::numeric() {
 // Beyond the brief's phases: why small rows fail, and whether a per-token scale mends them. The constant-weight
 // program on tokens scaled to about unit RMS (or left as they are), with a gain on the up branch, against the
 // reference; and its time on an idle GPU.
-void Run::scaled() {
-  const std::vector<InputSet> sets = inputSets(options.inputs);
+void Run::scaled(bool gate) {
+  if (gate && !std::filesystem::is_directory(options.inputs))
+    throw std::invalid_argument("scaled-gate requires --inputs holding layer-N.bf16 files");
   const std::vector<uint32_t> referenceRows = spacedRows(kReferenceRows);
   const ane::Surface scales = ane::Surface::create(backend, 1, kChunk, ane::Surface::Element::Float16);
+  std::optional<Step> step;
+  if (gate) step.emplace(gpu(), kChunk);
   std::vector<Json> cases;
   bool timed = false;
+  bool passed = !options.layers.empty();
   for (const uint32_t layer : options.layers) {
     const LayerWeights &w = weights.layer(layer);
+    const std::string file = gate ? (std::filesystem::path(options.inputs) /
+                                    ("layer-" + std::to_string(layer) + ".bf16")).string()
+                                  : options.inputs;
+    if (gate && std::filesystem::file_size(file) != size_t(kChunk) * kHidden * sizeof(uint16_t))
+      throw std::invalid_argument(file + " does not contain a full prefill chunk");
+    const std::vector<InputSet> sets = inputSets(file);
     std::map<std::string, Reference> references;
     for (const InputSet &set : sets) references.emplace(set.name, reference(w, set.values, referenceRows));
+    std::optional<BlockMoeWeights> block;
+    if (gate) block.emplace(gpu().of(w));
     for (const uint32_t gain : {0u, 4u, 8u}) {
+      if (gate && gain != 4) continue;
       Loaded p{layer, kChunk, true, makeSurfaces(backend, kChunk), nullptr, std::nullopt, 0};
       const Source source = scaledSource(w, p.surfaces, scales, true, gain);
       const auto begun = Clock::now();
@@ -1211,7 +1258,7 @@ void Run::scaled() {
       p.binding.emplace(p.program->bind(procedure, inputs, p.surfaces.output));
       for (const bool perToken : {false, true}) {
         // The larger gain is the unscaled rows' alone: scaled rows have no room for it.
-        if (gain == 8 && perToken) continue;
+        if ((gain == 8 && perToken) || (gate && !perToken)) continue;
         for (const InputSet &set : sets) {
           // Each token's scale: the power of two nearest its RMS, or 1.
           std::vector<float> scale(kChunk, 1.0f);
@@ -1231,6 +1278,31 @@ void Run::scaled() {
           if (!e.ok) throw std::runtime_error("a scaled evaluation failed");
           const auto *y = static_cast<const _Float16 *>(p.surfaces.output.buffer.contents());
           const Reference &ref = references.at(set.name);
+          if (gate) {
+            Output output = read(p.surfaces, kChunk);
+            for (uint32_t row = 0; row < kChunk; ++row) {
+              const float undo = std::ldexp(scale[row], -static_cast<int>(gain));
+              for (uint32_t col = 0; col < kHidden; ++col) {
+                const size_t index = size_t(row) * kHidden + col;
+                output.raw[index] *= undo;
+                output.rounded[index] = fromBf16(toBf16(output.raw[index]));
+              }
+            }
+            step->set(set.values, set.values);
+            step->run(*block);
+            const NumericErrors errors(ref, GpuNumericRows(*step), output);
+            const auto &[aneVsGpu, aneVsRef, gpuVsRef, worst, peak, blockError] = errors;
+            const bool pass = set.name == "S4" ? output.nonfinite == 0 : errors.passes(output);
+            passed &= pass;
+            cases.push_back(Object()("layer", layer)("inputs", set.name)("silu", "tanh")("token_scale", true)
+                                ("gain_log2", gain)("rel_rms_ane_vs_gpu", aneVsGpu)("rel_rms_ane_vs_ref", aneVsRef)
+                                ("rel_rms_gpu_vs_ref", gpuVsRef)("worst_row_rel_rms", worst)("max_abs_diff", peak)
+                                ("block_rel_rms", blockError)("nonfinite", output.nonfinite)("pass", pass).json());
+            std::printf("  layer %2u %s: ANE/GPU %.5f, ANE/ref %.5f, GPU/ref %.5f, worst row %.5f, block %.6f, "
+                        "nonfinite %llu, %s\n", layer, set.name.c_str(), aneVsGpu, aneVsRef, gpuVsRef, worst,
+                        blockError, static_cast<unsigned long long>(output.nonfinite), pass ? "PASS" : "FAIL");
+            continue;
+          }
           double difference = 0, norm = 0, peak = 0;
           uint64_t nonfinite = 0;
           for (size_t i = 0; i < ref.rows.size(); ++i)
@@ -1251,7 +1323,7 @@ void Run::scaled() {
                       static_cast<unsigned long long>(nonfinite), 65504.0 / peak);
         }
       }
-      if (gain == 4 && !timed) {
+      if (gain == 4 && !timed && !gate) {
         timed = true;
         const auto time = sample(options.rounds, 3, [&](uint32_t) -> Loaded & { return p; });
         Object o;
@@ -1262,7 +1334,11 @@ void Run::scaled() {
       }
     }
   }
-  result("scaled_numeric", cases);
+  result(gate ? "scaled_gate" : "scaled_numeric", cases);
+  if (gate) {
+    verdict("scaled_gate_pass", passed);
+    scaledGatePassed = passed;
+  }
 }
 
 // Phase 3: an evaluation's time while the GPU idles.
@@ -1833,7 +1909,8 @@ int main(int argc, char **argv) {
                               ("plane_formula_ok", run.weights.planeFormulaOk.value_or(false)).json());
     if (!run.weights.planeFormulaOk.value_or(false)) run.problem("the af8g128 plane formula does not hold");
   });
-  const bool gpuPhases = options.runs("numeric") || options.runs("beside") || options.runs("command") || options.runs("b16");
+  const bool gpuPhases = options.runs("numeric") || options.runs("beside") || options.runs("command") ||
+                         options.runs("b16") || options.runs("scaled-gate");
   phase("0 (GPU plan)", gpuPhases, [&] {
     const MoePlan plan = run.gpu().plan(kChunk);
     const bool mma = plan.configuration().ggufTile == ops::MoeGgufTile::Mma;
@@ -1850,6 +1927,7 @@ int main(int argc, char **argv) {
         [&] { run.load(); });
   phase("2 (numeric)", options.runs("numeric"), [&] { run.numeric(); });
   phase("scaled (beyond the brief)", options.runs("scaled"), [&] { run.scaled(); });
+  phase("scaled-gate", options.runs("scaled-gate"), [&] { run.scaled(true); });
   phase("b16 (program)", options.runs("b16"), [&] { run.b16Load(); });
   phase("3 (latency)", options.runs("latency"), [&] { run.latency(); });
   phase("4 (beside)", options.runs("beside"), [&] { run.beside(); });
@@ -1878,5 +1956,5 @@ int main(int argc, char **argv) {
     std::ofstream(options.out) << text;
     std::printf("wrote %s\n", options.out.c_str());
   }
-  return 0;
+  return options.runs("scaled-gate") && (!run.scaledGatePassed || !run.problems.empty()) ? 1 : 0;
 }

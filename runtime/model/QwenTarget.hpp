@@ -35,6 +35,8 @@ class PageStorage;
 
 namespace splash::model {
 
+class Qwen4CpuInputs;
+
 // Every Qwen family binds these mixer tensors per layer, a GDN or an
 // attention; their FFNs differ.
 struct QwenGdnWeights final {
@@ -519,6 +521,14 @@ public:
   QwenTarget(const QwenTarget &) = delete;
   QwenTarget &operator=(const QwenTarget &) = delete;
   virtual ~QwenTarget();
+  void setCpuInputProjections(std::shared_ptr<Qwen4CpuInputs> inputs) { cpuInputs_ = std::move(inputs); }
+  void setSharedExpertAne(ops::SharedExpertAne *shared) noexcept { sharedExpertAne_ = shared; }
+
+  struct OutputRowPlans {
+    uint64_t trimmed = 0;
+    uint64_t fallback = 0;
+  };
+  [[nodiscard]] OutputRowPlans outputRowPlans() const noexcept { return outputRowPlans_; }
 
   // The step scratch the target allocated itself (qwenTargetScratchBytes).
   [[nodiscard]] virtual QwenTargetScratchBytes allocatedScratchBytes() const noexcept;
@@ -625,6 +635,8 @@ public:
   [[nodiscard]] virtual std::vector<uint32_t> verifyTableRows(const ops::LaneRows &rows) const;
 
 protected:
+  ops::SharedExpertAne *sharedExpertAne_ = nullptr;
+  mutable OutputRowPlans outputRowPlans_;
   QwenTarget(const QwenTargetWeightsBase &weights, const QwenTargetGeometry &geometry, metal::MetalBackend &backend,
              const ops::ExecutionPlans &operators);
 
@@ -753,6 +765,10 @@ protected:
     for (Step &step : steps) {
       requireLayerPartition(step.gdnLayer, step.attentionLayer);
       outputs.push_back(layers.addPrefillEnd(step));
+      if (step.readRowsAlone && !step.decode) {
+        if (step.readRows.empty()) ++outputRowPlans_.fallback;
+        else ++outputRowPlans_.trimmed;
+      }
     }
     return outputs;
   }
@@ -891,6 +907,9 @@ protected:
   const ops::ExecutionPlans &operators_;
 
 private:
+  std::shared_ptr<Qwen4CpuInputs> cpuInputs_;
+  void addMixerInput(PrefillStep &step, const ops::Projection &weights, ops::PreparedInput normalized,
+                     metal::MetalBuffer output) const;
   void requirePrefill(std::span<const QwenTargetPrefillChunk> chunks, const kv::PageStorage &kv,
                       QwenPrefillLayers layers) const;
   // `aneFfn` where it splits the command of `chunks`, which it then takes

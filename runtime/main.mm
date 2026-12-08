@@ -157,7 +157,9 @@ void printUsage(std::string_view executable) {
       " [--ple-memory BYTES|auto|off]"
       " [--expert-memory BYTES|auto|off] [--sparse-kv-memory BYTES|auto]"
       " [--kv-spill always] [--verify-rows auto|all] [--decode-breaks layer|lane]"
-      " [--prefill-output-rows all|read]"
+      " [--prefill-output-rows all|read] [--qwen4-shared-expert-ane on|off]"
+      " [--qwen4-cpu-input-projections on|off] [--draft-probability-floor 0..1]"
+      " [--single-lane-verify-cap-8 on|off]"
       " [--prefill-mode bounded|full] [--prefill-bound-ms MILLISECONDS]"
       " [--prefill-bound-scope buffer|command] [--contended-prefill-rows ROWS]"
       " [--max-concurrent-requests REQUESTS]");
@@ -251,6 +253,8 @@ bootstrapConfig(const engine::NativeArguments &arguments) {
   config.resources.verifyRows = arguments.verifyRows;
   config.resources.decodeBreaks = arguments.decodeBreaks;
   config.resources.prefillOutputRows = arguments.prefillOutputRows;
+  config.resources.qwen4Options = arguments.qwen4Options;
+  if (!arguments.neuralEngine) config.resources.qwen4Options.qwen4SharedExpertAne = false;
   config.resources.lanes = arguments.lanes;
   config.resources.int8Activations = arguments.int8Activations;
   config.resources.weights = arguments.weights;

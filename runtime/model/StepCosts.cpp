@@ -308,15 +308,17 @@ void StepCosts::observeContext(const ops::StepRows &step, std::span<const uint32
 }
 
 StepCosts::Choice StepCosts::choose(std::span<const std::span<const float>> chances,
-                                    std::span<const uint64_t> contexts) const {
+                                    std::span<const uint64_t> contexts, std::optional<uint32_t> maximum,
+                                    float floor) const {
   const auto lanes = static_cast<uint32_t>(chances.size());
   const std::vector<Point> &points = table(lanes);
+  const uint32_t limit = std::min(points.back().last, std::max(lanes, maximum.value_or(points.back().last)));
   if (!measured(lanes)) {
     // A draft's block a lane at the narrow cap, --verify-rows all's step, as
     // far as the lanes' chances fill it.
     const Pool block = poolOf(chances, kNarrowCap);
-    const uint32_t rows = std::min(lanes - 1 + uint32_t(block.expected.size()), points.back().last);
-    return {.step = {lanes, rows, kNarrowCap}, .expected = block.expected[rows - lanes]};
+    const uint32_t rows = std::min(lanes - 1 + uint32_t(block.expected.size()), limit);
+    return {.step = {lanes, rows, kNarrowCap}, .expected = block.expected[rows - lanes], .floor = floor};
   }
   const Pool pool = poolOf(chances, kWideCap, contexts);
   // The most rows the lanes' chances fill.
@@ -327,12 +329,13 @@ StepCosts::Choice StepCosts::choose(std::span<const std::span<const float>> chan
   // Every step the chances fill, at its price and its passes over history.
   Choice best{.step = {lanes, lanes, kNarrowCap},
               .expected = double(lanes),
-              .milliseconds = price({lanes, lanes, kNarrowCap}) + perPass_ * pool.passes[0]};
-  for (uint32_t rows = lanes + 1; rows <= std::min(bound, points.back().last); ++rows) {
+              .milliseconds = price({lanes, lanes, kNarrowCap}) + perPass_ * pool.passes[0],
+              .floor = floor};
+  for (uint32_t rows = lanes + 1; rows <= std::min(bound, limit); ++rows) {
     const ops::StepRows step{lanes, rows, capOf(rows)};
     const double milliseconds = price(step) + perPass_ * pool.passes[rows - lanes];
     if (pool.expected[rows - lanes] / milliseconds > best.expected / best.milliseconds)
-      best = {.step = step, .expected = pool.expected[rows - lanes], .milliseconds = milliseconds};
+      best = {.step = step, .expected = pool.expected[rows - lanes], .milliseconds = milliseconds, .floor = floor};
   }
   return best;
 }

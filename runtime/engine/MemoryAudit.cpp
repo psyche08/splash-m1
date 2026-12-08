@@ -110,7 +110,7 @@ MemoryAuditResult auditActualMemory(const EngineMemoryPlan &plan,
   }
   const uint64_t metalBudget =
       budget.hardBudgetBytes -
-      std::min(budget.hardBudgetBytes, actual.streamedTableBytes);
+      std::min(budget.hardBudgetBytes, actual.streamedTableBytes + budget.cpuInputBytes + budget.aneProgramBytes);
   uint64_t dynamic = 0;
   for (const uint64_t bytes : {actual.stateAllocatedBytes, actual.kvAllocatedBytes, actual.spilledKvHotBytes,
                                actual.spilledKvStagingBytes, actual.spilledKvTableBytes})

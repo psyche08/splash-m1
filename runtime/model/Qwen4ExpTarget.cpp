@@ -369,7 +369,7 @@ const ops::BlockMoeWeights *Qwen4ExpTarget::moe(uint32_t index) const { return &
 void Qwen4ExpTarget::addPrefillExperts(PrefillStep &step, uint32_t index) const {
   const Qwen4Scratch &h = step.scratch;
   ops::MoE::addRouted(step.graph, step.ffn, applications_[index]->ffn, *step.moe, nullptr,
-                     step.decode ? nullptr : hotExperts_.get(), index);
+                     step.decode ? nullptr : hotExperts_.get(), index, step.decode ? nullptr : sharedExpertAne_);
   if (!defersCombine(step, index))
     ops::HyperConnection::addCombine(step.graph, h.streams, h.branch, h.weights, hyperShape(geometry_),
                                      step.outputRows());

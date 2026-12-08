@@ -23,10 +23,12 @@
 
 namespace splash::ops {
 class AneFfn;
+class SharedExpertAne;
 } // namespace splash::ops
 
 namespace splash::model {
 
+class Qwen4CpuInputs;
 class KvBlockCache;
 class KvHistoryStream;
 class QwenStateStorage;
@@ -121,6 +123,15 @@ enum class VerifyRows : uint8_t {
   All,
 };
 
+// Independent experimental switches for Qwen4. Defaults preserve the model's normal path.
+struct Qwen4Options final {
+  bool qwen4SharedExpertAne = false;
+  bool qwen4CpuInputProjections = false;
+  double draftProbabilityFloor = 0.0;
+  bool singleLaneVerifyCap8 = false;
+  bool operator==(const Qwen4Options &) const = default;
+};
+
 // Model execution resources, which the engine assembles. What a request's
 // start allocates is admitted through the state storage.
 struct RuntimeContext final {
@@ -154,6 +165,9 @@ struct RuntimeContext final {
   // The rows a prompt chunk's last layer outputs on a hyper-connected target
   // (--prefill-output-rows).
   PrefillOutputRows prefillOutputRows = PrefillOutputRows::All;
+  Qwen4Options qwen4Options{};
+  ops::SharedExpertAne *sharedExpertAne = nullptr;
+  std::shared_ptr<Qwen4CpuInputs> qwen4CpuInputs{};
 };
 
 // What the step costs a start's decode warmups measure follow

@@ -824,6 +824,14 @@ struct ModelTelemetry final {
   uint32_t idleDraftRings = 0;
   uint32_t idleContextWindows = 0;
   uint64_t targetPrefillRows = 0;
+  uint64_t trimmedPrefillPlans = 0;
+  uint64_t fullPrefillFallbackPlans = 0;
+  uint64_t cpuInputCalls = 0;
+  uint64_t cpuInputRows = 0;
+  uint64_t sharedExpertAneEvaluations = 0;
+  uint64_t sharedExpertAneReruns = 0;
+  uint64_t draftFloorSteps = 0;
+  uint64_t verifyCapSteps = 0;
   uint64_t draftContextRowsActive = 0;
   uint64_t draftContextRowsMaterialization = 0;
   uint64_t draftContextRowsAvoided = 0;

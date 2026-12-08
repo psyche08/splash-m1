@@ -11,6 +11,8 @@
 #include "model/KvHistoryStream.hpp"
 #include "model/LookupProposals.hpp"
 #include "model/ModelPools.hpp"
+#include "model/Qwen4Exp.hpp"
+#include "model/Qwen4CpuInputs.hpp"
 #include "model/QwenState.hpp"
 #include "model/QwenTarget.hpp"
 #include "model/RuntimeArenas.hpp"
@@ -22,6 +24,7 @@
 #include "metal/CommandGraph.hpp"
 #include "ops/AneFfn.hpp"
 #include "ops/HotExperts.hpp"
+#include "ops/SharedExpertAne.hpp"
 #include "ops/Linear.hpp"
 #include "ops/PagedAttention.hpp"
 #include "ops/PagedKv.hpp"
@@ -561,6 +564,7 @@ struct Runtime::Impl {
   std::vector<std::weak_ptr<const HeldState>> stateHolds;
   std::array<PageTableBinding, kLaneCount> pageTableBindings{};
   ModelTelemetry counters;
+  std::shared_ptr<Qwen4CpuInputs> cpuInputs;
   // Each place that builds a step's command graph; graphs from one site
   // share a shape.
   enum class GraphSite : uint8_t { Prefill, DecodeDraft, DecodeTarget, VerifyForward, VerifyCommit, Count };
@@ -612,6 +616,7 @@ struct Runtime::Impl {
   // cycles teach under --verify-rows auto, greedy and sampled lanes apart.
   LookupAcceptance lookupAcceptance;
   ops::AneFfn *aneFfn;
+  ops::SharedExpertAne *sharedExpertAne;
   // The readers of spilled K/V, when the target's K/V spills.
   KvBlockCache *blockCache;
   KvHistoryStream *historyStream;
@@ -621,6 +626,10 @@ struct Runtime::Impl {
   // (--prefill-output-rows), which every prefill graph reads as it is
   // encoded.
   PrefillOutputRows prefillOutputRows;
+  // Experimental single-lane policies for the resident Qwen4-35B-A3B
+  // on Apple7/8. A zero floor leaves every admitted draft row eligible.
+  float draftProbabilityFloor = 0.0F;
+  bool singleLaneVerifyCap8 = false;
   // The resident requests the history's staging was reserved for
   // (reserveSpilledReads) since it was last given back, whose prefill
   // commands stream into it. A command in passes reserves it once, before
@@ -793,7 +802,7 @@ struct Runtime::Impl {
                         value.model.target)),
         draftModel(value.model.draft, value.backend, operators, targetModel->vocabularyProjection(),
                    geometry.target.draftVocabulary, geometry.target.logitFinish(), geometry.target.stopTokens),
-        aneFfn(value.aneFfn), blockCache(value.blockCache), historyStream(value.historyStream),
+        aneFfn(value.aneFfn), sharedExpertAne(value.sharedExpertAne), blockCache(value.blockCache), historyStream(value.historyStream),
         decodeBreaks(value.decodeBreaks), prefillOutputRows(value.prefillOutputRows),
         limits(splash::model::commandLimits(geometry, aneFfn ? aneFfn->minimumRows() : 0)) {
     if (states.layout() != model.stateLayout(states.layout().target.format, states.layout().target.cachedCodes) ||
@@ -801,6 +810,8 @@ struct Runtime::Impl {
       throw std::invalid_argument(
           "model runtime resources do not match the loaded model");
     }
+    cpuInputs = value.qwen4CpuInputs;
+    targetModel->setCpuInputProjections(cpuInputs);
     prefillArena = std::make_unique<PrefillArena>(backend, geometry, operators);
     decodeArena = std::make_unique<DecodeArena>(backend, geometry, operators);
     constexpr uint64_t tableBytes = uint64_t{kMaximumPageTableEntries} * sizeof(SplashKvPage);
@@ -843,6 +854,15 @@ struct Runtime::Impl {
         },
         geometry.layout);
     prefillClasses = operators.prefillRowClasses(moe, relativeAttention, geometry.target.kvLayout);
+    const double floor = value.qwen4Options.draftProbabilityFloor;
+    if (!(floor >= 0.0 && floor <= 1.0))
+      throw std::invalid_argument("invalid draft probability floor");
+    const auto *qwen4 = std::get_if<Qwen4ExpLayout>(&geometry.layout);
+    if (value.verifyRows == VerifyRows::Auto && qwen4 && qwen4->family == kQwen4_35BLayout.family &&
+        !qwen4->looped() && !model.expertStore() && operators.calibration().simdgroupMma) {
+      draftProbabilityFloor = static_cast<float>(floor);
+      singleLaneVerifyCap8 = value.qwen4Options.singleLaneVerifyCap8;
+    }
     if (value.verifyRows == VerifyRows::Auto) {
       verifyBudget.emplace();
       if (model.expertStore()) {
@@ -2949,8 +2969,16 @@ struct Runtime::Impl {
     std::array<std::span<const float>, kLaneCount> chances{};
     for (uint32_t lane = 0; lane < lanes; ++lane)
       chances[lane] = curves[lane];
-    if (!costLine)
-      return stepCosts->choose(std::span(chances).first(lanes), contexts);
+    if (!costLine) {
+      // These switches only change the live, unconstrained single-lane
+      // policy. Forced calibration above still measures the same complete
+      // table and shares its cache with the default policy.
+      const bool singleLane = lanes == 1 && !constrained;
+      const std::optional<uint32_t> maximum =
+          singleLane && singleLaneVerifyCap8 ? std::optional(StepCosts::kNarrowCap) : std::nullopt;
+      return stepCosts->choose(std::span(chances).first(lanes), contexts, maximum,
+                               singleLane ? draftProbabilityFloor : 0.0F);
+    }
     StepCosts::Choice choice = costLine->choose(std::span(chances).first(lanes), holds, constrained);
 #ifdef SPLASH_RUNTIME_INSTRUMENTATION
     if (blockPlans)
@@ -3261,7 +3289,8 @@ struct Runtime::Impl {
   std::vector<ModelStepResult> finalizeDecode(
       std::span<DecodeLaneResult> lanes, std::span<const ModelBatchItem> items,
       CommandTiming timing, SpilledKvReads &reads, const ops::StepRows &step,
-      std::optional<AwakeClock::time_point> planned, bool constrained) {
+      std::optional<AwakeClock::time_point> planned, bool constrained,
+      bool floorApplied = false, bool capApplied = false) {
     reads.end();
     std::array<std::vector<uint64_t>, kLaneCount> unreadable = unreadableBlocks(reads);
     for (uint32_t lane = 0; lane < items.size(); ++lane) {
@@ -3422,7 +3451,7 @@ struct Runtime::Impl {
     counters.totalDecodeGpuSeconds += timing.gpuSeconds;
     counters.lastDecodeWallSeconds = timing.wallSeconds;
 #ifdef SPLASH_RUNTIME_INSTRUMENTATION
-    if (!stepChoices.empty() && !stepChoices.back().wallMilliseconds) {
+    if (!forcedStep && !stepChoices.empty() && !stepChoices.back().wallMilliseconds) {
       RuntimeInstrumentation::StepChoice &choice = stepChoices.back();
       choice.wallMilliseconds = timing.wallSeconds * 1000.0;
       choice.gpuMilliseconds = timing.gpuSeconds * 1000.0;
@@ -3430,9 +3459,16 @@ struct Runtime::Impl {
         choice.verified += lane.rows.rows;
         choice.retained += lane.retained;
       }
+      if (step.lanes == 1 && !plainRows) {
+        const uint32_t treeRows =
+            *contents<uint32_t>(decodeArena->get(0, DecodeTensor::DraftTreeSizes), "draft tree size");
+        choice.floorZeroRows = std::min({treeRows, step.rows, step.laneCap});
+      }
     }
 #endif
     counters.totalDecodeWallSeconds += timing.wallSeconds;
+    counters.draftFloorSteps += floorApplied;
+    counters.verifyCapSteps += capApplied;
     uint32_t laid = 0, retained = 0;
     for (const DecodeLaneResult &lane : lanes.first(items.size())) {
       laid += lane.rows.rows;
@@ -3904,16 +3940,31 @@ Runtime::prefillAsync(const BatchPlan &plan,
   for (uint32_t lane = 0; begins && lane < items.size(); ++lane)
     impl_->request(items[lane].requestId).unreadableBlocks.clear();
   CommandGraph graph = impl_->newGraph(Impl::GraphSite::Prefill);
-  if (impl_->aneFfn) {
+  // A continuation pass reads hyperconnection streams in place. Only a
+  // command starting at layer zero can reconstruct them for a GPU replay.
+  ops::SharedExpertAne *shared = begins && !impl_->aneFfn ? impl_->sharedExpertAne : nullptr;
+  if (impl_->aneFfn || shared) {
     for (uint32_t lane = 0; lane < items.size(); ++lane)
       draws[lane] = impl_->request(items[lane].requestId).rngCounter;
+  }
+  if (impl_->aneFfn) {
     uint32_t rows = 0;
     for (const ModelBatchItem &item : items) rows += item.tokenCount;
     impl_->aneFfn->begin(impl_->aneFfn->steps(rows));
   }
   const std::shared_ptr<SpilledKvReads> reads = impl_->prefillReads(items, layers);
   CommandGraph encodes;
-  const auto outputs = impl_->encodePrefillGraph(graph, encodes, items, entries, *reads, layers);
+  // Scope the resource to this graph; warmups and failure replays build
+  // independent graphs, even when an earlier graph failed to encode.
+  const auto outputs = [&] {
+    if (shared) shared->begin();
+    struct Reset {
+      QwenTarget &target;
+      ~Reset() { target.setSharedExpertAne(nullptr); }
+    } reset{*impl_->targetModel};
+    impl_->targetModel->setSharedExpertAne(shared);
+    return impl_->encodePrefillGraph(graph, encodes, items, entries, *reads, layers);
+  }();
   impl_->recordGraph(Impl::GraphSite::Prefill, graph);
   // A state captured inside the command starts from the lane's context
   // window as the command finds it, whose older rows the command's own rows
@@ -3927,7 +3978,7 @@ Runtime::prefillAsync(const BatchPlan &plan,
   // has waited for every run of the command.
   std::vector<ModelBatchItem> copiedItems(items.begin(), items.end());
   Impl *impl = impl_.get();
-  auto finish = [impl, entries, outputs, draws, reads, layers, ends,
+  auto finish = [impl, entries, outputs, draws, reads, layers, ends, shared,
                  items = std::move(copiedItems)](CommandTiming &timing) mutable {
     // A chunk whose Neural Engine work failed holds no usable outputs, and
     // the split has stopped: the GPU runs the chunk again alone, which
@@ -3948,7 +3999,7 @@ Runtime::prefillAsync(const BatchPlan &plan,
     // the first run could not read. The first ticket was released before
     // this completion runs (DeferredMetalTicket::wait), so the backend takes
     // the rerun's command, whose time counts in the chunk's.
-    if (impl->aneFfn && !impl->aneFfn->finish(timing)) {
+    if ((impl->aneFfn && !impl->aneFfn->finish(timing)) || (shared && !shared->finish())) {
       for (uint32_t lane = 0; lane < items.size(); ++lane)
         entries[lane]->rngCounter = draws[lane];
       reads->end();
@@ -3959,7 +4010,7 @@ Runtime::prefillAsync(const BatchPlan &plan,
       timing.gpuSeconds += rerun.gpuSeconds;
       timing.bufferSeconds += rerun.bufferSeconds;
       timing.wallSeconds += rerun.wallSeconds;
-      ++impl->counters.aneFfnReruns;
+      if (impl->aneFfn) ++impl->counters.aneFfnReruns;
     }
     ops::HotExperts::report(timing);
     reads->end();
@@ -4136,7 +4187,8 @@ Runtime::prefillAsync(const BatchPlan &plan,
     return results;
   };
   const auto submit = [impl, graph = std::make_shared<CommandGraph>(std::move(graph)),
-                       completion](const CommandTiming &) {
+                       completion, shared](const CommandTiming &) {
+    if (shared) return shared->commit(*graph, completion);
     return impl->aneFfn ? impl->aneFfn->commit(*graph, completion)
                         : impl->backend.submitCommandAsync(graph->command(), completion);
   };
@@ -4249,6 +4301,11 @@ Runtime::decodeAsync(const BatchPlan &plan,
     uint32_t chances = 0;
     for (const std::vector<float> &curve : curves)
       chances += static_cast<uint32_t>(curve.size());
+    uint32_t uncappedRows = step.rows;
+    if (width == 1 && !constrained && impl_->stepCosts && impl_->singleLaneVerifyCap8) {
+      const std::array<std::span<const float>, 1> current{curves.front()};
+      uncappedRows = impl_->stepCosts->choose(current, std::span(logicalPositions).first(1)).step.rows;
+    }
     impl_->stepChoices.push_back({.lanes = width,
                                   .rows = step.rows,
                                   .laneCap = step.laneCap,
@@ -4256,7 +4313,8 @@ Runtime::decodeAsync(const BatchPlan &plan,
                                   .expected = choice.expected,
                                   .cost = choice.milliseconds,
                                   .contextCost = impl_->stepCosts ? impl_->stepCosts->contextCost() : 0.0,
-                                  .floor = choice.floor});
+                                  .floor = choice.floor,
+                                  .uncappedRows = uncappedRows});
   }
 #endif
   for (uint32_t lane = 0; lane < width; ++lane) {
@@ -4346,10 +4404,15 @@ Runtime::decodeAsync(const BatchPlan &plan,
   // passes over history a sample, and one a streamed-expert target's line
   // sized its line, constrained or not (finalizeDecode).
   const bool samples = !impl_->forcedStep && (impl_->costLine || (impl_->stepCosts && !constrained));
+  bool experimentalPolicy = width == 1 && !constrained && !impl_->forcedStep && impl_->stepCosts.has_value();
+#ifdef SPLASH_RUNTIME_INSTRUMENTATION
+  experimentalPolicy = experimentalPolicy && !impl_->plainRows;
+#endif
   auto finish = [impl, lanes = std::move(lanes), reads, items = std::move(copiedItems), step,
                  planned = samples ? std::optional(planned) : std::nullopt,
-                 constrained](CommandTiming timing) mutable {
-    return impl->finalizeDecode(lanes, items, timing, *reads, step, planned, constrained);
+                 constrained, floorApplied = experimentalPolicy && choice.floor > 0.0F,
+                 capApplied = experimentalPolicy && impl_->singleLaneVerifyCap8](CommandTiming timing) mutable {
+    return impl->finalizeDecode(lanes, items, timing, *reads, step, planned, constrained, floorApplied, capApplied);
   };
 #ifdef SPLASH_RUNTIME_INSTRUMENTATION
   // A plain step has no draft part: its command is the target's alone.
@@ -5074,6 +5137,17 @@ void Runtime::withPrefillFfn(const PrefillFfnUse &use) {
 
 ModelTelemetry Runtime::telemetry() const noexcept {
   ModelTelemetry result = impl_->counters;
+  if (impl_->sharedExpertAne) {
+    result.sharedExpertAneEvaluations = impl_->sharedExpertAne->evaluations();
+    result.sharedExpertAneReruns = impl_->sharedExpertAne->reruns();
+  }
+  const auto plans = impl_->targetModel->outputRowPlans();
+  result.trimmedPrefillPlans = plans.trimmed;
+  result.fullPrefillFallbackPlans = plans.fallback;
+  if (impl_->cpuInputs) {
+    result.cpuInputCalls = impl_->cpuInputs->completedCalls();
+    result.cpuInputRows = impl_->cpuInputs->completedRows();
+  }
   result.stateAllocatedBytes = impl_->states.actualAllocatedBytes();
   result.idleGdnCells = impl_->states.idleCells();
   result.idleCachedCells = impl_->states.idleCachedCells();

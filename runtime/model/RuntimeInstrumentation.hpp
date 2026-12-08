@@ -138,6 +138,11 @@ public:
     // (CostLine::observe; none where no line did).
     double floor = 0.0;
     double sampleMilliseconds = 0.0;
+    // Single-lane diagnostics. At the same grid and cap, how many rows the
+    // current draft held at floor zero, and the grid the costs would have
+    // chosen with the experimental eight-row limit disabled.
+    uint32_t floorZeroRows = 0;
+    uint32_t uncappedRows = 0;
   };
   // The choices of the decode cycles the step costs sized since the last
   // take, which it clears.

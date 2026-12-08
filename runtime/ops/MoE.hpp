@@ -516,6 +516,7 @@ struct MoeCombineConvolution final {
 
 // Routes and executes grouped experts from immutable weight views.
 class HotExperts;
+class SharedExpertAne;
 struct MoE final {
   // The plan of a step of 1 to SPLASH_PREFILL_TOKEN_BUDGET rows.
   [[nodiscard]] static MoePlan plan(MoeShape shape, uint32_t rows, MoeConfig config);
@@ -538,7 +539,8 @@ struct MoE final {
                           const BlockMoeWeights &weights, const MoePlan &plan);
   static void addRouted(metal::CommandGraph &graph, const MoeBuffers &buffers,
                         const BlockMoeWeights &weights, const MoePlan &plan,
-                        const MoeCombineConvolution *convolution = nullptr, HotExperts *hot = nullptr, uint32_t layer = 0);
+                        const MoeCombineConvolution *convolution = nullptr, HotExperts *hot = nullptr, uint32_t layer = 0,
+                        SharedExpertAne *shared = nullptr);
   // A combine (`combine`, its rows the step's) running a verify step's
   // convolution of its rows (`convolution`, ShortConvolution::verifyParams'),
   // in one dispatch (moe_combine_convolution): the bits the combine into

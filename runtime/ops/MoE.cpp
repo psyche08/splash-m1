@@ -1,5 +1,6 @@
 #include "ops/MoE.hpp"
 #include "ops/HotExperts.hpp"
+#include "ops/SharedExpertAne.hpp"
 
 #include "metal/GgufRepackPipelines.hpp"
 #include "metal/abi/ExecutionGeometry.h"
@@ -396,7 +397,7 @@ void MoE::addResident(metal::CommandGraph &graph, const MoeBuffers &buffers,
 // and passes over every expert. Then the combine.
 void MoE::addRouted(metal::CommandGraph &graph, const MoeBuffers &buffers,
                     const BlockMoeWeights &weights, const MoePlan &plan,
-                    const MoeCombineConvolution *convolution, HotExperts *hot, uint32_t layer) {
+                    const MoeCombineConvolution *convolution, HotExperts *hot, uint32_t layer, SharedExpertAne *shared) {
   const MoeGroupParams group = groupParams(plan, weights);
   if (weights.stream) {
     addExperts(graph, buffers, weights, weights.loadSlotTable, plan, group, MOE_TILES_LOADED);
@@ -417,6 +418,11 @@ void MoE::addRouted(metal::CommandGraph &graph, const MoeBuffers &buffers,
       hot->add(graph, layer, buffers, weights, plan,
                [&](bool routes) { routes ? addRouteGather(graph, buffers, plan) : addGather(graph, buffers, plan); },
                passes);
+    } else if (shared && shared->takes(plan, buffers, layer)) {
+      shared->add(graph, plan, buffers, layer, [&] {
+        addGather(graph, buffers, plan);
+        passes(MOE_TILES_ALL, buffers);
+      });
     } else {
       if (!direct) addGather(graph, buffers, plan);
       passes(MOE_TILES_ALL, buffers);

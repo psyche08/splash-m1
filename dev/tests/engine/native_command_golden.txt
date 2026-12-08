@@ -38,6 +38,12 @@ decode_breaks_lane | --decode-breaks lane | auto auto --decode-breaks lane
 decode_breaks_layer | --decode-breaks layer | auto auto
 prefill_output_rows_read | --prefill-output-rows read | auto auto --prefill-output-rows read
 prefill_output_rows_all | --prefill-output-rows all | auto auto
+qwen4_shared_expert_ane | --qwen4-shared-expert-ane on | auto auto --qwen4-shared-expert-ane on
+qwen4_cpu_input_projections | --qwen4-cpu-input-projections on | auto auto --qwen4-cpu-input-projections on
+single_lane_verify_cap_8 | --single-lane-verify-cap-8 on | auto auto --single-lane-verify-cap-8 on
+draft_probability_floor | --draft-probability-floor 0.1 | auto auto --draft-probability-floor 0.1
+qwen4_features_off | --qwen4-shared-expert-ane off --qwen4-cpu-input-projections off --single-lane-verify-cap-8 off --draft-probability-floor 0 | auto auto
+qwen4_features_together | --qwen4-shared-expert-ane on --qwen4-cpu-input-projections on --single-lane-verify-cap-8 on --draft-probability-floor 0.1 | auto auto --qwen4-shared-expert-ane on --qwen4-cpu-input-projections on --single-lane-verify-cap-8 on --draft-probability-floor 0.1
 max_concurrent_requests | --max-concurrent-requests 8 | auto auto --max-concurrent-requests 8
 max_concurrent_requests_default | --max-concurrent-requests 4 | auto auto
 kv_format_default | --kv-format int8 | auto auto

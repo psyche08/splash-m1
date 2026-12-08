@@ -166,6 +166,10 @@ static_assert(sizeof(MoeGroupParams) == 32,
 // Tiles [0, resident) are the resident experts' and then the shared slices',
 // and tiles [resident, tiles) those of the experts whose slot-table entry is
 // MOE_SLOT_ABSENT, which a load brings.
+struct MoeSharedAneParams {
+  uint32_t rows, hidden, stride, tile_rows, routes;
+};
+
 struct MoeTileCount {
   uint32_t tiles;
   uint32_t resident;

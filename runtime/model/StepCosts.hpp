@@ -173,8 +173,7 @@ public:
   // A cycle's step and what the choice weighed: the step's expected accepted
   // tokens and its cost (none before the lane count is measured, and none
   // where a floor sizes the cycle); and its floor, the estimate below which
-  // its lanes take no row of the step past their anchors (VerifyRowsParams;
-  // none but a streamed-expert target's, CostLine).
+  // its lanes take no row of the step past their anchors (VerifyRowsParams).
   struct Choice final {
     ops::StepRows step;
     double expected = 0.0;
@@ -188,9 +187,12 @@ public:
   // measured, a draft's block a lane at the narrow cap, --verify-rows all's
   // step, as far as the lanes' chances fill it. `contexts`, each lane's
   // history in tokens, where given, adds each step's passes over history at
-  // k (contextCost).
+  // k (contextCost). A maximum restricts the candidates before comparing
+  // their costs. A floor applies only after the draft and has no effect on
+  // the step's shape or its cost estimate.
   [[nodiscard]] Choice choose(std::span<const std::span<const float>> chances,
-                              std::span<const uint64_t> contexts = {}) const;
+                              std::span<const uint64_t> contexts = {},
+                              std::optional<uint32_t> maximum = {}, float floor = 0.0F) const;
   // A cycle of `step` that could give a sample, in `milliseconds` from its
   // plan to its results, its lanes' rows `laneRows` and histories `contexts`:
   // where its lane count is measured, its wall, at most twice its predicted

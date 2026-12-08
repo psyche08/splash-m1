@@ -510,6 +510,18 @@ void testPersistentCacheNamespace() {
                 persistentCacheNamespace(bf16, model.stateLayout) == persistentCacheNamespace(otherBuild, model.stateLayout),
             "bf16 activations shared auto's cache namespace, or the build changed theirs");
   }
+  std::vector<std::string> numericPaths;
+  for (bool cpu : {false, true}) {
+    for (bool ane : {false, true}) {
+      auto path = identity('a', "build", kv::Format::Int8);
+      path.qwen4CpuInputProjections = cpu;
+      path.qwen4SharedExpertAne = ane;
+      numericPaths.push_back(persistentCacheNamespace(path, model.stateLayout));
+    }
+  }
+  std::sort(numericPaths.begin(), numericPaths.end());
+  require(std::adjacent_find(numericPaths.begin(), numericPaths.end()) == numericPaths.end(),
+          "distinct CPU/ANE numerical paths shared a persistent cache namespace");
   require(name == "88a6a28cadb13dc02b99998aa48baa72" &&
               persistentCacheNamespace(identity('a', "build", kv::Format::Int8), bfloatStates) == name,
           "a dense layout's cache namespace is not the one its codes name");

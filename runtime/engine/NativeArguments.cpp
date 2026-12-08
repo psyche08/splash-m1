@@ -70,6 +70,12 @@ double parseIdleRelease(std::string_view value) {
   return result;
 }
 
+bool parseSwitch(std::string_view option, std::string_view value) {
+  if (value != "on" && value != "off")
+    throw UsageError(std::string(option) + " requires on or off");
+  return value == "on";
+}
+
 double parseDecodeShare(std::string_view value) {
   double result = 0.0;
   if (!parseFinite(value, result) || result < 0.0)
@@ -252,6 +258,16 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
       if (value != "all" && value != "read")
         throw UsageError("--prefill-output-rows requires all or read");
       result.prefillOutputRows = value == "read" ? model::PrefillOutputRows::Read : model::PrefillOutputRows::All;
+    } else if (option == "--qwen4-shared-expert-ane") {
+      result.qwen4Options.qwen4SharedExpertAne = parseSwitch(option, value);
+    } else if (option == "--qwen4-cpu-input-projections") {
+      result.qwen4Options.qwen4CpuInputProjections = parseSwitch(option, value);
+    } else if (option == "--single-lane-verify-cap-8") {
+      result.qwen4Options.singleLaneVerifyCap8 = parseSwitch(option, value);
+    } else if (option == "--draft-probability-floor") {
+      auto &floor = result.qwen4Options.draftProbabilityFloor;
+      if (!parseFinite(value, floor) || floor < 0.0 || floor > 1.0)
+        throw UsageError("--draft-probability-floor requires a probability in [0, 1]");
     } else if (option == "--max-concurrent-requests") {
       if (!parsePositive(value, result.lanes) || result.lanes > model::ExecutionLimits::maximumBatchWidth)
         throw UsageError("--max-concurrent-requests requires an integer in [1, " +

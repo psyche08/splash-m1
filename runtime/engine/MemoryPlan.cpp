@@ -106,6 +106,8 @@ void writeModel(json::Writer &w, const ModelMemoryProfile &model) {
           .field("window_table_bytes", footprint.runtime.windowTableBytes)
           .field("pipeline_reserve_bytes", model::kPipelineReserveBytes)
           .field("runtime_overhead_reserve_bytes", model::kRuntimeOverheadReserveBytes)
+          .field("cpu_input_projection_bytes", footprint.cpuInputBytes)
+          .field("ane_shared_expert_program_bytes", footprint.aneProgramBytes)
           .field("streamed_table_bytes", footprint.streamedTableBytes)
           .field("ane_ffn_bytes", footprint.aneFfnBytes)
           .field("state_staging_bytes", footprint.stateStagingBytes);
@@ -133,6 +135,8 @@ void writeBudget(json::Writer &w, const EngineMemoryBreakdown &budget) {
         .field("streamed_table_bytes", budget.streamedTableBytes)
         .field("ane_ffn_bytes", budget.aneFfnBytes)
         .field("state_staging_bytes", budget.stateStagingBytes)
+        .field("cpu_input_projection_bytes", budget.cpuInputBytes)
+        .field("ane_shared_expert_program_bytes", budget.aneProgramBytes)
         .field("host_held_back_bytes", budget.hostHeldBackBytes)
         .field("fixed_runtime_bytes", budget.fixedRuntimeBytes)
         .field("dynamic_budget_bytes", budget.dynamicBudgetBytes)
@@ -283,7 +287,7 @@ uint64_t ModelMemoryProfile::fixedRuntimeBytes() const {
            footprint.runtime.sharedDecodePlannedAllocatedBytes,
            model::kPipelineReserveBytes, model::kRuntimeOverheadReserveBytes,
            footprint.streamedTableBytes, footprint.aneFfnBytes, footprint.stateStagingBytes,
-           footprint.hostHeldBackBytes}) {
+           footprint.hostHeldBackBytes, footprint.cpuInputBytes, footprint.aneProgramBytes}) {
     if (!checkedAdd(result, value, result)) {
       throw std::overflow_error("fixed runtime cost overflow");
     }
@@ -314,6 +318,8 @@ std::string EngineMemoryBreakdown::describe() const {
       << "allocator/runtime reserve: "
       << bytesAndMiB(runtimeOverheadReserveBytes) << '\n'
       << "streamed table cache: " << bytesAndMiB(streamedTableBytes) << '\n'
+      << "CPU input projections: " << bytesAndMiB(cpuInputBytes) << '\n'
+      << "Neural Engine shared-expert program weights: " << bytesAndMiB(aneProgramBytes) << '\n'
       << "Neural Engine split: " << bytesAndMiB(aneFfnBytes) << '\n'
       << "SSD cache state staging: " << bytesAndMiB(stateStagingBytes) << '\n'
       << "expert store above its floor at the start: " << bytesAndMiB(hostHeldBackBytes) << '\n'
@@ -455,6 +461,8 @@ evaluateEngineMemoryPlan(const DeviceCapabilities &device,
   breakdown.stateStagingBytes = model.footprint.stateStagingBytes;
   breakdown.aneFfnBytes = model.footprint.aneFfnBytes;
   breakdown.streamedTableBytes = model.footprint.streamedTableBytes;
+  breakdown.cpuInputBytes = model.footprint.cpuInputBytes;
+  breakdown.aneProgramBytes = model.footprint.aneProgramBytes;
   breakdown.hostHeldBackBytes = model.footprint.hostHeldBackBytes;
   breakdown.cachedStatesBytes = model.footprint.cachedStatesBytes;
   breakdown.kvPageTokens = kv::kPageTokens;

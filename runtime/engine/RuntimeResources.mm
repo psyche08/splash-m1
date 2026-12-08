@@ -1,5 +1,6 @@
 #include "engine/RuntimeResources.hpp"
 #include "ops/HotExperts.hpp"
+#include "ops/SharedExpertAne.hpp"
 #include "engine/StreamedMemoryPlan.hpp"
 #include "AwakeClock.hpp"
 #include "Checked.hpp"
@@ -10,6 +11,7 @@
 #include "metal/abi/PagedAttention.h"
 #include "model/ExpertStore.hpp"
 #include "model/ModelSizing.hpp"
+#include "model/Qwen4CpuInputs.hpp"
 #include "model/RuntimeArenas.hpp"
 #include "model/WeightStore.hpp"
 #include "ops/AneFfnMeasurement.hpp"
@@ -19,6 +21,7 @@
 
 #include <array>
 #include <chrono>
+#include <cstdlib>
 #include <cmath>
 #include <iomanip>
 #include <limits>
@@ -631,6 +634,8 @@ std::string persistentCacheNamespace(const RuntimeCacheIdentity &identity,
   // So is auto's activations line: bf16 activations, asked for or a model's default, compute other pages and states.
   if (identity.activations == ops::Int8Activations::Off) canonical << "activations bf16\n";
   if (!identity.moeAneExperts.empty()) canonical << "moe-ane-v1 " << identity.moeAneExperts << '\n';
+  if (identity.qwen4SharedExpertAne) canonical << "qwen4-shared-expert-ane-v1\n";
+  if (identity.qwen4CpuInputProjections) canonical << "qwen4-cpu-input-projections-v1\n";
   // 128 bits name it.
   return model::weightDigest(canonical.str()).substr(0, CacheDirectory::kNamespaceDigits);
 }
@@ -666,7 +671,8 @@ RuntimeResources::RuntimeResources(
     AneFfnStart aneFfn, kv::Format kvFormat, std::string buildId, std::function<bool()> cancelled,
     std::unique_ptr<model::KvBlockCache> blockCache,
     std::unique_ptr<model::KvHistoryStream> historyStream, bool spillAlways,
-    model::VerifyRows verifyRows, model::DecodeBreaks decodeBreaks, model::PrefillOutputRows prefillOutputRows)
+    model::VerifyRows verifyRows, model::DecodeBreaks decodeBreaks, model::PrefillOutputRows prefillOutputRows,
+    model::Qwen4Options qwen4Options, std::shared_ptr<model::Qwen4CpuInputs> cpuInputs)
     : persistentCache_(std::move(persistentCache)),
       backend_(std::move(backend)), readers_(std::move(readers)), model_(std::move(model)),
       operators_(std::move(operators)),
@@ -677,17 +683,29 @@ RuntimeResources::RuntimeResources(
       stateStorage_(std::move(stateStorage)), kvTier_(std::move(kvTier)),
       diskSpace_(std::move(diskSpace)), kvPool_(std::move(kvPool)),
       cache_(std::move(cache)), aneFfn_(std::move(aneFfn.split)),
+      qwen4CpuInputs_(std::move(cpuInputs)),
       blockCache_(std::move(blockCache)), historyStream_(std::move(historyStream)),
       // The split serves from the start or once set up (finishAneFfn), until
       // the engine ends.
-      releasableMemory_({model_.images.get(), model_.expertStore()},
-                        ReleasableMemory::Split{[this] { return aneFfn_ && aneFfn_->release(); },
+      releasableMemory_({model_.images.get(), model_.expertStore(), qwen4CpuInputs_.get()},
+                        ReleasableMemory::Split{[this] {
+                                                  return sharedExpertAne_ ? sharedExpertAne_->release()
+                                                                         : aneFfn_ && aneFfn_->release();
+                                                },
                                                 [this] {
                                                   if (aneFfn_) aneFfn_->restore();
+                                                  if (sharedExpertAne_) sharedExpertAne_->restore();
                                                 }}),
       aneFfnOutcome_(aneFfn.outcome), kvFormat_(kvFormat), buildId_(std::move(buildId)),
       cancelled_(std::move(cancelled)), spillAlways_(spillAlways), verifyRows_(verifyRows),
-      decodeBreaks_(decodeBreaks), prefillOutputRows_(prefillOutputRows) {
+      decodeBreaks_(decodeBreaks), prefillOutputRows_(prefillOutputRows), qwen4Options_(qwen4Options) {
+  if (qwen4Options_.qwen4CpuInputProjections)
+    logLine("Qwen4 CPU input projections ", qwen4CpuInputs_ ? "ready" : "unavailable; using GPU",
+            " (--qwen4-cpu-input-projections on).");
+  if (qwen4Options_.draftProbabilityFloor > 0)
+    logLine("Requested Qwen4 adaptive draft probability floor: ", qwen4Options_.draftProbabilityFloor, ".");
+  if (qwen4Options_.singleLaneVerifyCap8)
+    logLine("Requested an eight-row cap for eligible single-lane Qwen4 decode steps.");
   if (aneFfn.outcome.kind == AneFfnOutcome::Kind::Pending) aneFfnPending_ = std::move(aneFfn);
 }
 
@@ -853,6 +871,11 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
   // the ledger grows into: the engine's plan holds them all the same
   // (ModelMemoryFootprint::hostHeldBackBytes).
   uint64_t hostHeldBackBytes = 0;
+  uint64_t cpuInputBytes = 0;
+  uint64_t aneProgramBytes = 0, sharedSurfaceBytes = 0;
+  if (config.qwen4Options.qwen4CpuInputProjections && device.gpuClass() == GpuClass::Apple7)
+    if (const auto *layout = std::get_if<model::Qwen4ExpLayout>(&config.model.target))
+      cpuInputBytes = model::qwen4CpuInputBytes(*layout);
   // The pages of a prefill group's rows (model::kPrefillGroupChunks chunks).
   constexpr uint32_t groupPages =
       model::kPrefillGroupChunks * model::ExecutionLimits::prefillTokenBudget / kv::kPageTokens;
@@ -864,7 +887,7 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
     return planStreamedMemory(
         {.hardBudgetBytes = hardBudgetBytes,
          .fixedBytes = streamable.loadedBytes + model::kPipelineReserveBytes + model::kRuntimeOverheadReserveBytes +
-                       stagingBytes + aneFfnBytes,
+                       stagingBytes + aneFfnBytes + cpuInputBytes + aneProgramBytes + sharedSurfaceBytes,
          .arenaBytes = arenaBytes,
          .spillArenaBytes = spillArenaBytes,
          .laneStateBytes = stateLayout.laneBytes(),
@@ -982,6 +1005,10 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
     // state, the KV runway, the streamed stores at their smallest or at the
     // size --expert-memory or --ple-memory sets, the floors of KV on the SSD
     // cache and any SSD cache state staging.
+    if (cpuInputBytes && !sizingPlan(stateStagingBytes).plan) {
+      logLine("CPU input projections use the GPU: their host weights would exceed the configured memory budget.");
+      cpuInputBytes = 0;
+    }
     const StreamedMemoryResult planned = storesPlan();
     if (!planned.plan)
       throw planRefusal(planned, config.maximumMemoryBytes, hardBudgetBytes, streamable, config.model, lanes);
@@ -1004,6 +1031,12 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
   }
 
   model::LoadedModel loaded;
+  std::shared_ptr<model::Qwen4CpuInputs> cpuInputs;
+  const auto cpuHeadroom = [hostMemory = config.hostMemory, hostReserveBytes, currentPressure](uint64_t bytes) {
+    const auto host = hostMemory();
+    return host && host->available > hostReserveBytes && bytes <= host->available - hostReserveBytes &&
+           currentPressure() != MemoryPressure::Critical;
+  };
   // The runtime's lane state and arenas as the model loaded, with its K/V in
   // memory and where it spills.
   model::ModelMemoryPlan modelMemoryPlan, spillModelMemoryPlan;
@@ -1022,10 +1055,19 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
       // The images of the last load go before the next allocates its own,
       // and the backend's peaks start again: the memory audit holds the load
       // that serves to its plan.
+      cpuInputs.reset();
       loaded = {};
       backend->restartPeaks();
       loaded = model::loadModel(*backend, config.modelRoot, config.model, loadOptions);
       requireLoadedModel(loaded);
+      if (cpuInputBytes) {
+        cpuInputs = model::prepareQwen4CpuInputs(std::get<model::Qwen4ExpWeights>(loaded.target), *backend, cpuHeadroom);
+        if (!cpuInputs) {
+          if (again && config.persistentCache)
+            throw std::runtime_error("CPU input projections could not be restored for the open cache namespace");
+          cpuInputBytes = 0;
+        }
+      }
       const std::chrono::duration<double> loading = AwakeClock::now() - started;
       logLine("Weights loaded ", again ? "again " : "", "in ", std::fixed, std::setprecision(2), loading.count(),
               " s.");
@@ -1094,10 +1136,12 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
         loaded.vision.actualAllocatedBytes,
         streamed.plan && streamed.plan->spill.enabled ? spillModelMemoryPlan : modelMemoryPlan,
         stagingBytes,
-        aneFfnBytes,
+        aneFfnBytes + sharedSurfaceBytes,
         loaded.streamedTable() ? loaded.streamedTable()->committedBytes() : 0,
         hostHeldBackBytes,
         cachedStatesBytes,
+        cpuInputBytes,
+        aneProgramBytes,
     };
     // A lane's prefill command writes a group of chunks where the routed
     // experts stream (model::RuntimeGeometry::prefillChunks).
@@ -1204,6 +1248,36 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
   };
   EngineMemoryPlan memoryPlan = requirePlan();
 
+  std::unique_ptr<ops::SharedExpertAne> sharedExpert;
+  if (config.qwen4Options.qwen4SharedExpertAne) {
+    try {
+      const auto *weights = std::get_if<model::Qwen4ExpWeights>(&loaded.target);
+      if (device.gpuClass() != GpuClass::Apple7 || !weights || weights->loop || weights->layers.size() != 40 ||
+          weights->layout.hiddenSize != ops::SharedExpertAne::hidden || loaded.expertStore())
+        throw std::runtime_error("requires Apple7/8 and the non-looped Qwen4-35B with resident experts");
+      if (const char *validation = std::getenv("MTL_SHADER_VALIDATION"); validation && std::string_view(validation) != "0")
+        throw std::runtime_error("Metal shader validation wraps shared events");
+      if (auto reason = ane::unavailable()) throw std::runtime_error(*reason);
+      // Reserve the surfaces and the loaded programs' FP16 weight copies.
+      // The service's private allocator does not expose its actual footprint.
+      aneProgramBytes = uint64_t{weights->layers.size()} * 3 * ops::SharedExpertAne::hidden * ops::SharedExpertAne::intermediate * 2;
+      sharedSurfaceBytes = ops::SharedExpertAne::plannedBytes();
+      auto withShared = planMemory(0);
+      if (!withShared.plan || withShared.plan->maximumContextTokens() < std::max({1u, requestedContextTokens, config.relaunchContext}))
+        throw std::runtime_error("insufficient budget at the requested context");
+      std::vector<const ops::BlockMoeWeights *> blocks;
+      for (const auto &layer : weights->layers) blocks.push_back(&layer.ffn);
+      sharedExpert = std::make_unique<ops::SharedExpertAne>(*backend, blocks, config.cancelled);
+      memoryPlan = std::move(*withShared.plan);
+      logLine("Qwen4 shared-expert ANE ready: ", blocks.size(), " programs, ", mebibytes(aneProgramBytes), " MiB ANE weights plus ", sharedSurfaceBytes, " Metal bytes reserved");
+    } catch (const ane::Interrupted &) {
+      throw;
+    } catch (const std::exception &error) {
+      aneProgramBytes = sharedSurfaceBytes = 0;
+      logLine("Qwen4 shared-expert ANE requested, using GPU: ", error.what());
+    }
+  }
+
   RuntimeCacheIdentity cacheIdentity;
   const model::CompositeStateLayout states = loaded.stateLayout(config.stateFormat, !config.exactCachedStates);
   try {
@@ -1212,6 +1286,8 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
                                              loaded.descriptor.ropeScaling);
     cacheIdentity.cachedStates = !states.target.layers ? "none" : states.target.cachedCodes ? "int8" : "exact";
     cacheIdentity.activations = operators.linear().int8Activations();
+    cacheIdentity.qwen4SharedExpertAne = bool(sharedExpert);
+    cacheIdentity.qwen4CpuInputProjections = bool(cpuInputs);
     if (ops::HotExperts::profile() != "trace") cacheIdentity.moeAneExperts = ops::HotExperts::profile();
   } catch (const std::exception &error) {
     throw RuntimeResourcesError(RuntimeResourceStage::ModelLoading, error.what(), memoryPlan.breakdown().describe());
@@ -1302,7 +1378,7 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
       // The split the context served rests on: the one that runs where a
       // context is asked for, else the automatic context's.
       const uint64_t split =
-          requestedContextTokens ? memoryPlan.breakdown().aneFfnBytes : aneFfn.outcome.contextSplitBytes;
+          requestedContextTokens ? memoryPlan.breakdown().aneFfnBytes - sharedSurfaceBytes : aneFfn.outcome.contextSplitBytes;
       const auto planLanes = [&](uint32_t count) {
         lanes = count;
         planArenas(plannedTarget);
@@ -1428,8 +1504,9 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
         std::move(kvTier), std::move(disk.space), std::move(kvPool), std::move(cache),
         std::move(aneFfn), config.kvFormat, config.buildId, config.cancelled, std::move(blockCache),
         std::move(historyStream), config.kvSpillAlways, config.verifyRows, config.decodeBreaks,
-        config.prefillOutputRows));
+        config.prefillOutputRows, config.qwen4Options, std::move(cpuInputs)));
     result->adoptPersistentCache();
+    result->sharedExpertAne_ = std::move(sharedExpert);
     return result;
   } catch (const RuntimeResourcesError &) {
     throw;
@@ -1592,7 +1669,8 @@ model::RuntimeContext RuntimeResources::modelContext() {
           historyStream_.get(), verifyRows_, [key](uint32_t lanes) { return ane::recall(key + std::to_string(lanes)); },
           [key](uint32_t lanes, std::string_view line) { ane::remember(key + std::to_string(lanes), line); },
           [key](uint32_t lanes) { ane::forget(key + std::to_string(lanes)); },
-          memoryPlan_.breakdown().maximumBatchWidth, decodeBreaks_, prefillOutputRows_};
+          memoryPlan_.breakdown().maximumBatchWidth, decodeBreaks_, prefillOutputRows_, qwen4Options_,
+          sharedExpertAne_.get(), qwen4CpuInputs_};
 }
 
 EngineSpillConfig RuntimeResources::spillConfig() const noexcept {
@@ -1668,6 +1746,7 @@ ActualMemoryReport RuntimeResources::actualMemoryReport(
   }
   report.stateStagingBytes = modelMemory.stateStagingBytes;
   report.aneFfnBytes = aneFfn_ ? aneFfn_->allocatedBytes() : 0;
+  if (sharedExpertAne_) report.aneFfnBytes += sharedExpertAne_->allocatedBytes();
   if (const auto table = streamedTableStats()) report.streamedTableBytes = table->cacheBytes;
   // Optional warmup may end with a rolled-back allocation and no subsequent
   // command. Refresh the current counts after that rollback; peaks stay intact.

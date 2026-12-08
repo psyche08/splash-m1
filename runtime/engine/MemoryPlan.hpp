@@ -117,6 +117,10 @@ struct ModelMemoryFootprint final {
   // one request's K/V (StreamedMemoryPlan::cachedStatesBytes), which the K/V
   // capacity does not take; zero otherwise.
   uint64_t cachedStatesBytes = 0;
+  // Host-side fp32 weights and scratch for Qwen4 CPU input projections.
+  uint64_t cpuInputBytes = 0;
+  // FP16 weights held by the ANE service for the optional shared expert.
+  uint64_t aneProgramBytes = 0;
 };
 
 // What a spill-capable target plans for long requests' K/V on the SSD cache
@@ -297,6 +301,8 @@ struct EngineMemoryBreakdown {
   uint64_t stateStagingBytes = 0;
   uint64_t streamedTableBytes = 0;
   uint64_t hostHeldBackBytes = 0;
+  uint64_t cpuInputBytes = 0;
+  uint64_t aneProgramBytes = 0;
   uint64_t fixedRuntimeBytes = 0;
 
   // All lanes' state, cached composite states, and KV extents grow from this

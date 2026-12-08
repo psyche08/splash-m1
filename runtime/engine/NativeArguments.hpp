@@ -114,6 +114,7 @@ struct NativeArguments final {
   // outputs on a hyper-connected target
   // (RuntimeResourcesConfig::prefillOutputRows).
   model::PrefillOutputRows prefillOutputRows = model::PrefillOutputRows::All;
+  model::Qwen4Options qwen4Options{};
   // --max-concurrent-requests REQUESTS: the lanes the runtime runs, 1 to
   // ExecutionLimits::maximumBatchWidth (RuntimeResourcesConfig::lanes).
   uint32_t lanes = model::ExecutionLimits::defaultLanes;

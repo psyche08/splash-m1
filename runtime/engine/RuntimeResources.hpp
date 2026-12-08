@@ -66,6 +66,8 @@ struct RuntimeCacheIdentity {
   std::string_view cachedStates = "int8";
   ops::Int8Activations activations = ops::Int8Activations::On;
   std::string moeAneExperts = {};
+  bool qwen4SharedExpertAne = false;
+  bool qwen4CpuInputProjections = false;
 };
 
 [[nodiscard]] RuntimeCacheIdentity makeRuntimeCacheIdentity(std::string_view combinedManifestSha256,
@@ -179,6 +181,7 @@ struct RuntimeResourcesConfig {
   // --prefill-output-rows: the rows a prompt chunk's last layer outputs on a
   // hyper-connected target (model::PrefillOutputRows).
   model::PrefillOutputRows prefillOutputRows = model::PrefillOutputRows::All;
+  model::Qwen4Options qwen4Options{};
   // --max-concurrent-requests: the lanes the runtime runs and plans for.
   uint32_t lanes = model::ExecutionLimits::defaultLanes;
   // --activations: whether the plans may round activations to int8 where
@@ -377,6 +380,7 @@ public:
   [[nodiscard]] std::optional<model::KvHistoryStreamStats> kvHistoryStreamStats() const;
 
   [[nodiscard]] model::RuntimeContext modelContext();
+  [[nodiscard]] ops::SharedExpertAne *sharedExpertAne() const noexcept { return sharedExpertAne_.get(); }
   // What the engine gives back while idle (NativeLoopConfig::weights): the
   // weight images, and the Neural Engine split's program if it runs one.
   [[nodiscard]] ReleasableMemory &releasableMemory() noexcept { return releasableMemory_; }
@@ -403,7 +407,8 @@ private:
                    std::unique_ptr<model::KvBlockCache> blockCache,
                    std::unique_ptr<model::KvHistoryStream> historyStream, bool spillAlways,
                    model::VerifyRows verifyRows, model::DecodeBreaks decodeBreaks,
-                   model::PrefillOutputRows prefillOutputRows);
+                   model::PrefillOutputRows prefillOutputRows, model::Qwen4Options qwen4Options,
+                   std::shared_ptr<model::Qwen4CpuInputs> cpuInputs);
   // Takes back the restore points the last process left in a persistent
   // tier (Cache::adopt) and opens its files for this one.
   void adoptPersistentCache();
@@ -431,6 +436,8 @@ private:
   std::unique_ptr<KvPool> kvPool_;
   std::unique_ptr<engine::Cache> cache_;
   std::unique_ptr<ops::AneFfn> aneFfn_;
+  std::unique_ptr<ops::SharedExpertAne> sharedExpertAne_;
+  std::shared_ptr<model::Qwen4CpuInputs> qwen4CpuInputs_;
   // A spill-capable target's readers of its spilled KV; none for another.
   std::unique_ptr<model::KvBlockCache> blockCache_;
   std::unique_ptr<model::KvHistoryStream> historyStream_;
@@ -451,6 +458,7 @@ private:
   model::DecodeBreaks decodeBreaks_ = model::DecodeBreaks::Layer;
   // --prefill-output-rows, which modelContext() passes on.
   model::PrefillOutputRows prefillOutputRows_ = model::PrefillOutputRows::All;
+  model::Qwen4Options qwen4Options_{};
   // Ends a probation once it has lasted, unless the process stops first.
   std::thread probation_;
   std::mutex probationMutex_;

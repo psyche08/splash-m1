@@ -3,6 +3,7 @@
 #include "model/Flint.hpp"
 #include "model/Qwen3_6Moe.hpp"
 #include "model/Qwen3_8.hpp"
+#include "model/Qwen4CpuInputs.hpp"
 #include "model/WeightStore.hpp"
 #include "ops/AneFfn.hpp"
 #include "ops/Embedding.hpp"
@@ -234,6 +235,16 @@ void QwenTarget::addReadRows(const PrefillStep &step, const metal::MetalBuffer &
     ops::RowCopy::add(step.graph, compact, {row, width, 0}, output, {step.readRows[row], width, 0}, 1, width);
 }
 
+void QwenTarget::addMixerInput(PrefillStep &step, const ops::Projection &weights, ops::PreparedInput normalized,
+                               metal::MetalBuffer output) const {
+  const auto &linear = this->linear(step);
+  const auto plan = linear.plan(weights, step.rows);
+  ops::LinearBuffers buffers{.input = step.buffers.normalized, .output = std::move(output),
+                             .scratch = step.buffers.linearScratch, .prepared = std::move(normalized)};
+  if (!step.decode && cpuInputs_ && cpuInputs_->add(step.graph, linear, weights, buffers, plan)) return;
+  linear.add(step.graph, std::move(buffers), weights, plan);
+}
+
 // The mixer reads the normalized rows as its input projection's plan takes
 // them (`normalized`, which the norm wrote), and its output projection reads
 // the hidden rows as the decode GDN or the attention gate wrote them for its
@@ -245,10 +256,7 @@ void QwenTarget::addPrefillMixer(PrefillStep &step, const QwenGdnWeights &mixer,
   const QwenTargetPrefillBuffers &b = step.buffers;
   const ops::Linear &linear = this->linear(step);
   const uint32_t layer = step.gdnLayer++;
-  linear.add(step.graph,
-             {.input = b.normalized, .output = b.gdnPacked, .scratch = b.linearScratch,
-              .prepared = std::move(normalized)},
-             mixer.inputProjection, linear.plan(mixer.inputProjection, step.rows));
+  addMixerInput(step, mixer.inputProjection, std::move(normalized), b.gdnPacked);
   const ops::LinearPlan outputPlan = linear.plan(
       mixer.outputProjection, step.rows, output.residual ? ops::LinearEpilogue::Residual : ops::LinearEpilogue::None);
   ops::PreparedInput hidden;
@@ -309,10 +317,7 @@ void QwenTarget::addPrefillMixer(PrefillStep &step, const QwenAttentionWeights &
   const ops::AttentionRows rows{b.laneRows, step.rows, step.decode ? step.decode->tree : metal::MetalBuffer{}};
   const std::span<const metal::MetalBuffer> pageTables =
       std::span(step.pageTables[geometry_.kvLayout.blockPage(layer)]).first(sequences.size());
-  linear.add(step.graph,
-             {.input = b.normalized, .output = b.fullPacked, .scratch = b.linearScratch,
-              .prepared = std::move(normalized)},
-             mixer.inputProjection, linear.plan(mixer.inputProjection, step.rows));
+  addMixerInput(step, mixer.inputProjection, std::move(normalized), b.fullPacked);
   // The q/k projection stores each row's key and value in its page slot.
   ops::PagedAttention::addProjection(step.graph, b.fullPacked, mixer.queryNorm, mixer.keyNorm, b.ropeCos, b.ropeSin,
                                      b.fullQueries, step.kvLayers[layer], pageTables, sequences, rows,

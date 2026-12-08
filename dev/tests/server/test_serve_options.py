@@ -183,6 +183,12 @@ OPTIONS = {
         {"layer": "layer", "lane": "lane"},
         ("", "none", "step", "LANE"),
     ),
+    "--qwen4-shared-expert-ane": values("--qwen4-shared-expert-ane", {"off": "off", "on": "on"}, ("auto", "")),
+    "--qwen4-cpu-input-projections": values("--qwen4-cpu-input-projections", {"off": "off", "on": "on"}, ("auto", "")),
+    "--single-lane-verify-cap-8": values("--single-lane-verify-cap-8", {"off": "off", "on": "on"}, ("auto", "")),
+    "--draft-probability-floor": values(
+        "--draft-probability-floor", {"0": 0.0, "0.1": 0.1, "1": 1.0}, ("nan", "inf", "-0.1", "1.1", "")
+    ),
     "--prefill-output-rows": values(
         "--prefill-output-rows",
         {"all": "all", "read": "read"},

@@ -11,12 +11,28 @@ retained rows, 4.93 to 5.59 ms (oracle); the PLE wait, 1.42 to 1.56; the layer
 break, 0.82 (8 pairs). The pickup spin: blocking there was measured slower, as
 the runner wakes slowly; static splits joined with slack need no such spin.
 
+## December 8 review and next experiment
+
+The original sequence stopped at B1 under section 3.8. The next comparison isolates final-layer read rows (P1a) with the usual per-layer decode breaks. Section 3.6 retains the December 7 forecasts. The eight serving pairs below used one build, fixed verification width (`all`) and GPU-only MoE prefill. The formal comparison switched P1a and T1a together. [Serving report and paired measurements](results/m1max-b1-2026-12-08/README.md)
+
+| Change | Original forecast | Gate | Observed paired mean | Budget decision |
+|---|---:|---:|---:|---|
+| P1a, 3,763/3,764 tokens | Save 91.7 ms | Save 46 ms | Saved 74.26 ms | 81% of forecast, median saving 91.28 ms |
+| P1a, 8,008 tokens | Save 248.2 ms | Save 124 ms | Saved 261.26 ms | 105% of forecast, median saving 250.54 ms |
+| T1a, coarser decode command buffers | 2.27% more throughput | 1.11% less time at equal work | Took 1.33% longer | Credit zero confirmed serving throughput gain |
+
+Among pairs free of flagged load, the two lengths saved 53.56 and 254.23 ms and decode took 2.86% longer. Changing prefill alone improved all four pairs at each length, supporting attribution to P1a. Changing decode alone cut buffers per cycle from 44 to 5. The first-to-last GPU interval saved 1.418 ms, other intervals added 1.074 ms, and wall time fell by only 0.344 ms (0.94%). The initial 0.82 ms/cycle estimate overstated the recoverable time. Formal decode pair differences had a standard deviation of 3.99 percentage points against the original estimate of 0.74. Eight pairs across seven prompt types cannot establish a half-point shift or a per-type regression here. [Prefill switch comparison](results/m1max-b1-2026-12-08/prefill-diagnostic.json) · [Decode timing breakdown](results/m1max-b1-2026-12-08/decode-diagnostic.json)
+
+1. **Validate the serving configuration first.** Fix `--decode-breaks layer` and compare only `--prefill-output-rows all` and `read` in one build. Use eight fresh-server pairs in alternating order, record actual load per request and prioritize `--verify-rows auto`. Keep the 46/124 ms gates at the two lengths. Include different content, a short prompt and a first request after 20 seconds idle. Count trimmed commands and fallbacks, then compare outputs, cache hits, TTFT, PPS and decode TPS. The real-model check matched carried state bitwise. All 12 commands with streamed experts took the full-row fallback, so budget zero there. [Real-model oracle](results/m1max-b1-2026-12-08/real-model-oracle.json)
+2. **Evaluate decode independently.** Keep `lane` available for diagnostics. Any T1a retest should hold text, cycles and prefill policy fixed, repeat pairs within each prompt and report dispersion and time inside and outside the buffers against the original 1.11% gate. T2 starts with offline replay of per-cycle records. Its admission criteria remain at least +5% pooled throughput and at least −1% for each prompt type.
+3. **Probe the shared expert on the ANE before CPU projections.** Once isolated P1a passes, use `read + layer` as the baseline. Check shared-expert numerics on real rows, measure GPU pack, join and fallback costs, then compare that switch alone against the 50/104 ms net-saving gates. For CPU projections, measure 256–320-row bursts beside a busy GPU, including wake-up and conversion, and set the gate to half the probe’s predicted gain. Both arms in this run had three-expert group3 disabled. Cumulative B2/B3 PPS and T2 TPS remain open until the individual contributions are measured.
+
 ## About this note
 
 Measured on the night of 2026-12-07 on an Apple M1 Max (32 GPU cores, 64 GB,
 GPU family 7), engine at commit 9bc6ce8b, model Qwen4-35B-A3B (40 layers, 10
 of them attention; 256 experts, 8 a token plus a shared one) with the DFlash2
-draft. Nothing in part 3 is built. Figures are marked measured (timed that
+draft. Part 3 was unimplemented when the December 7 budget was written. The subsequent B1 results appear in the review above. Figures are marked measured (timed that
 night), derived (arithmetic on measured figures), read (from the code, the
 bundle or `dev/benchmarks/moe-ane-prefill.md`, "the notes") or inferred (and
 by whom). MAC is a multiply-accumulate; a layer-step is one layer of one

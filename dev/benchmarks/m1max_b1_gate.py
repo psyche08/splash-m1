@@ -84,14 +84,14 @@ def load_sample(exclude):
     return dict(time=time.time(), compilers_spotlight=found, foreign_cpu=round(foreign, 1))
 
 
-def measure(session, label, proc):
+def measure(session, label, proc, *, request=None, verify_rows="all"):
     before = session.http("/status")
     engine = bench.engine_cpu(session.binary)
     if not engine:
         raise RuntimeError("cannot identify the native engine")
     exclude = {os.getpid(), proc.pid, engine["pid"]}
     samples = [load_sample(exclude)]
-    body = body_for(session.args, label)
+    body = request if request is not None else body_for(session.args, label)
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
         pending = executor.submit(session.http, "/v1/chat/completions", body)
         while not pending.done():
@@ -108,13 +108,17 @@ def measure(session, label, proc):
     native_ms = {stage: {key: after["model_timing"][stage][key] - before["model_timing"][stage][key]
                          for key in ("total_gpu_ms", "total_wall_ms")} for stage in ("prefill", "decode")}
     checks = dict(cold=timing["cache_n"] == 0, restarts=after["transport"]["restarts"] == 0,
-                  verify_all=after["verify_rows"] == "all", native_prefill=native_ms["prefill"]["total_wall_ms"] > 0,
+                  verify_mode=after["verify_rows"] == verify_rows, native_prefill=native_ms["prefill"]["total_wall_ms"] > 0,
                   prompt_length=label not in expected or timing["prompt_n"] == expected[label],
                   timed=timing["prompt_ms"] > 0, finished=reply["choices"][0]["finish_reason"] in ("stop", "length"))
+    if verify_rows == "all":
+        checks["verify_all"] = checks.pop("verify_mode")
     if label in DECODE:
         checks["dflash"] = cycles > 0 and metrics.get("speculation", {}).get("cycles", 0) > 0
         checks["decode_interval"] = timing["predicted_ms"] > 0 and metrics["decode"]["tokens"] > 0
-    return dict(label=label, timing=timing, metrics=metrics, usage=reply["usage"], cycles=cycles,
+    counters = {key: value - before["qwen4_experiments"][key]
+                for key, value in after.get("qwen4_experiments", {}).items()}
+    return dict(label=label, timing=timing, metrics=metrics, usage=reply["usage"], cycles=cycles, feature_counts=counters,
                 content=message.get("content"), reasoning=message.get("reasoning_content"),
                 finish=reply["choices"][0]["finish_reason"], checks=checks, status=status, load=samples,
                 native_interval_ms=native_ms,

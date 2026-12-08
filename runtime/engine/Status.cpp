@@ -850,6 +850,16 @@ std::string runtimeStatusJson(const StatusStart &start, const StatusSample &samp
     // budget chooses them, all where they are every row of a draft's block a
     // lane up to each lane's retention limit.
     w.field("verify_rows", executorTelemetry.verifyBudget ? "auto" : "all");
+    w.object("qwen4_experiments", [&] {
+      w.field("trimmed_prefill_plans", executorTelemetry.trimmedPrefillPlans)
+          .field("full_prefill_fallback_plans", executorTelemetry.fullPrefillFallbackPlans)
+          .field("cpu_input_calls", executorTelemetry.cpuInputCalls)
+          .field("cpu_input_rows", executorTelemetry.cpuInputRows)
+          .field("shared_expert_ane_evaluations", executorTelemetry.sharedExpertAneEvaluations)
+          .field("shared_expert_ane_reruns", executorTelemetry.sharedExpertAneReruns)
+          .field("draft_floor_steps", executorTelemetry.draftFloorSteps)
+          .field("verify_cap_steps", executorTelemetry.verifyCapSteps);
+    });
     w.key("model_timing");
     writeModelTiming(w, executorTelemetry);
     w.object("constraint_masks", [&] {

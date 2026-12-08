@@ -385,6 +385,16 @@ def parse_decode_share(value):
     return share
 
 
+def parse_probability(value):
+    try:
+        probability = float(value)
+    except ValueError:
+        probability = math.nan
+    if not 0 <= probability <= 1:
+        raise argparse.ArgumentTypeError("must be a probability from 0 to 1")
+    return probability
+
+
 def parse_contended_prefill_rows(value):
     try:
         rows = int(value)
@@ -1244,6 +1254,31 @@ SERVE_OPTIONS = (
             "the cached states are the same either way)",
         ),
         engine=EngineArgument("--prefill-output-rows"),
+    ),
+    ServeOption(
+        "--qwen4-shared-expert-ane",
+        "requests",
+        dict(choices=("off", "on"), default="off", help="offload the Qwen4 shared expert during eligible prefill steps (default: off)"),
+        engine=EngineArgument("--qwen4-shared-expert-ane"),
+    ),
+    ServeOption(
+        "--qwen4-cpu-input-projections",
+        "requests",
+        dict(choices=("off", "on"), default="off", help="compute a fixed share of eligible Qwen4 input projection rows on the CPU (default: off)"),
+        engine=EngineArgument("--qwen4-cpu-input-projections"),
+    ),
+    ServeOption(
+        "--single-lane-verify-cap-8",
+        "requests",
+        dict(choices=("off", "on"), default="off", help="limit eligible single-lane Qwen4 adaptive decode steps to eight rows (default: off)"),
+        engine=EngineArgument("--single-lane-verify-cap-8"),
+    ),
+    ServeOption(
+        "--draft-probability-floor",
+        "requests",
+        dict(type=parse_probability, default=0.0, metavar="0..1",
+             help="prune low-probability draft rows in eligible Qwen4 adaptive decode steps (default: 0, off)"),
+        engine=EngineArgument("--draft-probability-floor"),
     ),
     ServeOption(
         "--allow-idle-sleep",

@@ -497,6 +497,79 @@ kernel void moe_merge_rows(device const bfloat *staged [[buffer(0)]],
   }
 }
 
+// A resident block's shared tiles follow every routed tile. Keep the grouped
+// row mapping and omit only those tiles from the two indirect pass grids.
+// Each SIMD group computes one row's RMS scale.
+kernel void moe_shared_ane_scale(device const bfloat *input [[buffer(0)]], device half *scales [[buffer(1)]],
+                                device MoeTileCount *count [[buffer(2)]], device atomic_uint *status [[buffer(3)]],
+                                constant MoeSharedAneParams &p [[buffer(4)]],
+                                uint row [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+  if (row == 0 && lane == 0) {
+    const uint shared = (p.rows + p.tile_rows - 1) / p.tile_rows;
+    if (count->tiles < shared || count->tiles != count->resident ||
+        count->gate_up_grid[1] != count->tiles || count->down_grid[1] != count->tiles)
+      atomic_store_explicit(status, 1u, memory_order_relaxed);
+    else {
+      count->tiles -= shared;
+      count->gate_up_grid[1] = count->down_grid[1] = count->tiles;
+    }
+  }
+  float square = 0;
+  if (row < p.rows) {
+    for (uint c = lane; c < p.hidden; c += 32) {
+      const float v = float(input[row * p.hidden + c]);
+      square += v * v;
+    }
+  }
+  square = simd_sum(square) / float(p.hidden);
+  const float scale = square > 0 ? exp2(clamp(round(0.5f * log2(square)), -12.f, 12.f)) : 1.f;
+  if (lane == 0) {
+    scales[row] = half(scale);
+    if ((as_type<uint>(square) & 0x7f800000u) == 0x7f800000u)
+      atomic_store_explicit(status, 1u, memory_order_relaxed);
+  }
+}
+
+// Transpose 32x32 through threadgroup memory so the pack and the join
+// access both the dense token rows and the ANE channels in adjacent lanes.
+kernel void moe_shared_ane_pack(device const bfloat *input [[buffer(0)]], device const half *scales [[buffer(1)]],
+                                device half *x [[buffer(2)]], device atomic_uint *status [[buffer(3)]],
+                                constant MoeSharedAneParams &p [[buffer(4)]], uint2 tile [[threadgroup_position_in_grid]],
+                                uint2 t [[thread_position_in_threadgroup]]) {
+  threadgroup half block[32][33];
+  const uint first = 32 * tile.x, col = 32 * tile.y;
+  for (uint i = t.y; i < 32; i += 8) {
+    const uint row = first + i;
+    const half v = row < p.rows ? half(float(input[row * p.hidden + col + t.x]) / float(scales[row])) : half(0);
+    if ((as_type<ushort>(v) & 0x7c00u) == 0x7c00u) atomic_store_explicit(status, 1u, memory_order_relaxed);
+    block[i][t.x] = v;
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  for (uint i = t.y; i < 32; i += 8) x[(col + i) * p.stride + first + t.x] = block[t.x][i];
+}
+
+kernel void moe_shared_ane_join(device const half *y [[buffer(0)]], device const half *scales [[buffer(1)]],
+                                device const uint *route_rows [[buffer(2)]], device bfloat *expert_output [[buffer(3)]],
+                                device atomic_uint *status [[buffer(4)]], constant MoeSharedAneParams &p [[buffer(5)]],
+                                uint2 tile [[threadgroup_position_in_grid]], uint2 t [[thread_position_in_threadgroup]]) {
+  threadgroup half block[32][33];
+  const uint first = 32 * tile.x, col = 32 * tile.y;
+  for (uint i = t.y; i < 32; i += 8) block[i][t.x] = y[(col + i) * p.stride + first + t.x];
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  for (uint i = t.y; i < 32; i += 8) {
+    const uint row = first + i;
+    if (row >= p.rows) continue;
+    const uint grouped = route_rows[(row + 1) * p.routes - 1];
+    if (grouped >= p.rows * p.routes) {
+      atomic_store_explicit(status, 1u, memory_order_relaxed);
+      continue;
+    }
+    const half raw = block[t.x][i];
+    if ((as_type<ushort>(raw) & 0x7c00u) == 0x7c00u) atomic_store_explicit(status, 1u, memory_order_relaxed);
+    expert_output[grouped * p.hidden + col + t.x] = bfloat(float(raw) * (float(scales[row]) * 0x1p-4f));
+  }
+}
+
 // Row `row`'s combined value at `dimension`: its residual plus each route's
 // expert output times its routing weight, in route order, in fp32.
 inline float moe_combine_value(device const bfloat *expert_output, device const uint *route_rows,
